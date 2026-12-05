@@ -11,6 +11,7 @@ First-run fixes so the plugin installs and looks right on a fresh host for someo
 - `.envdefault` and the seeded routing policy default to a generic tunnel pool (`10.8.0.0/24`) and no destinations. Existing `.env` and policy files are never overwritten.
 - Windows client files renamed `edt1-*` to `wg-*` (`wg-full.conf`, `wg-split.conf`, install dir `wg-client`) and use documentation addresses; docs and helper text no longer name the author's hosts.
 - README: the plugin is not read-only (it adds and removes peers and clients); fixed the description, the stale `payload-1.1.0` path, and the version drift (VERSION, README and CHANGELOG now agree).
+- `wg-admin list`: each client now carries `pubkey` (its WireGuard public key, same field name as `new-client`; empty string if the client has none). Additive; existing fields unchanged. Lets edy-proxy-go find a peer by key for revocation.
 
 ## 1.2.1
 
