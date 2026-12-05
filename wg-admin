@@ -499,7 +499,9 @@ PY
     return 1
 }
 
-# netplan_peer <file> add|remove <pubkey> [allowed-ips-csv] [psk-file]
+# netplan_peer <file> add|remove|set-psk <pubkey> [allowed-ips-csv] [psk-file]
+# set-psk only sets keys.shared on the EXISTING peer with that public key (fails when
+# there is none) and touches nothing else.
 # Prints "changed" or "unchanged". Rewrites the YAML atomically, preserving
 # owner and mode, keeping a .wg-admin.bak copy, and re-parsing the result before
 # it is moved into place. It NEVER runs `netplan apply` - doing so would bounce
@@ -565,6 +567,14 @@ if action == 'add':
         if pskfile and found['keys'].get('shared') != pskfile:
             found['keys']['shared'] = pskfile
             changed = True
+elif action == 'set-psk':
+    if found is None:
+        sys.exit('no peer with that public key in ' + path)
+    if not pskfile:
+        sys.exit('set-psk needs a psk file path')
+    if found['keys'].get('shared') != pskfile:
+        found['keys']['shared'] = pskfile
+        changed = True
 elif action == 'remove':
     if found is not None:
         peers.remove(found)
@@ -1247,6 +1257,178 @@ verb_list() {
                  has_psk: $haspsk, pq_hardened: $haspsk,
                  pq_status: (if $haspsk then "PQ-hardened" else "not PQ-hardened" end)}'
       done; } | jq -sc --arg mode "$WG_PSK_MODE" '{psk_mode: $mode, clients: ., not_pq_hardened: ([.[] | select(.pq_hardened | not)] | length)}'
+}
+
+# cfg_set_psk FILE KEY: put PresharedKey into one client config. Insert mode adds exactly
+# two lines (comment + key) after the [Peer] PublicKey line, as build_conf writes them;
+# replace mode swaps the value of an existing PresharedKey line. Every other line is kept.
+cfg_set_psk() {
+    local f="$1" key="$2" tmp mode
+    tmp="$(mktemp "${f}.XXXXXX")" || return 1
+    if grep -q '^PresharedKey[[:space:]]*=' "$f"; then
+        PSKV="$key" awk '/^PresharedKey[ \t]*=/ { print "PresharedKey = " ENVIRON["PSKV"]; next } { print }' "$f" > "$tmp"
+    else
+        PSKV="$key" awk '{ print }
+            /^PublicKey[ \t]*=/ && !d { d = 1
+                print "# Unique per-client PresharedKey: the post-quantum lever (WireGuard has no PQ KEM)."
+                print "PresharedKey = " ENVIRON["PSKV"] }' "$f" > "$tmp"
+    fi
+    if [[ "$(grep -c '^PresharedKey = ' "$tmp")" != 1 ]] || ! grep -Fxq "PresharedKey = $key" "$tmp"; then
+        rm -f "$tmp"; return 1
+    fi
+    chmod 0600 "$tmp"
+    mv -f "$tmp" "$f"
+}
+
+# psk_rollback TMPDIR CLIENTDIR NETPLAN HAD_PSK: undo whatever set_psk_one changed.
+# TMPDIR holds the originals (np, psk.old, cfg-*.conf); the live peer is never touched before the end.
+psk_rollback() {
+    local t="$1" d="$2" np="$3" had="$4" f b
+    if [[ "$had" == yes ]]; then
+        cat "$t/psk.old" > "$d/psk"; chmod 0600 "$d/psk"
+    else
+        rm -f "$d/psk"
+    fi
+    rm -f "$d/.psk.new"
+    if [[ -f "$t/np" ]] && ! cmp -s "$t/np" "$np"; then cat "$t/np" > "$np"; fi
+    for f in "$t"/cfg-*.conf; do
+        [[ -e "$f" ]] || continue
+        b="${f##*/}"
+        cat "$f" > "$d/$b"; chmod 0600 "$d/$b"
+    done
+}
+
+# set_psk_one NAME ROTATE(yes|no): give one client a PSK. Order: key file, netplan, configs,
+# live `wg set` LAST; any earlier failure rolls back and leaves the live peer untouched.
+# Never dies and never prints the key: sets PSK_ERR and returns non-zero, or fills PSK_CONFIGS.
+set_psk_one() {
+    local name="$1" rotate="$2" d pub np t had=no f b
+    PSK_ERR=""; PSK_CONFIGS=()
+    client_exists "$name" || { PSK_ERR="no such client: $name"; return 1; }
+    d="$(client_dir "$name")"
+    [[ -s "$d/publickey" ]] || { PSK_ERR="client '$name' has no public key"; return 1; }
+    pub="$(<"$d/publickey")"
+    if [[ -s "$d/psk" ]]; then
+        had=yes
+        [[ "$rotate" == yes ]] || { PSK_ERR="client '$name' already has a PSK; use --rotate to replace it"; return 2; }
+    fi
+    peer_present "$pub" || { PSK_ERR="client '$name' has no peer on ${WG_IF} (not enabled); add-config first"; return 1; }
+    np="$(netplan_file)" || { PSK_ERR="no netplan file defines tunnel ${WG_IF}; refusing to change only the live peer"; return 1; }
+    t="$(mktemp -d)" || { PSK_ERR="mktemp failed"; return 1; }
+    chmod 0700 "$t"
+    cp -p "$np" "$t/np"
+    [[ "$had" == yes ]] && { cp -p "$d/psk" "$t/psk.old"; }
+    for f in "$d"/cfg-*.conf; do
+        [[ -e "$f" ]] && cp -p "$f" "$t/${f##*/}"
+    done
+
+    # 1. key file (0600, root, beside privatekey/publickey)
+    if ! ( umask 077; wg genpsk > "$d/.psk.new" ) 2>/dev/null || [[ "$(wc -c < "$d/.psk.new")" != 45 ]]; then
+        PSK_ERR="wg genpsk failed"; rm -f "$d/.psk.new"; rm -rf "$t"; return 1
+    fi
+    chmod 0600 "$d/.psk.new"
+    mv -f "$d/.psk.new" "$d/psk"
+    # 2. netplan keys.shared (same path scheme as new-client)
+    local res
+    if ! res="$(netplan_peer "$np" set-psk "$pub" "" "$d/psk" 2>&1)"; then
+        PSK_ERR="could not persist the PSK in ${np}: ${res##*$'\n'}"
+        psk_rollback "$t" "$d" "$np" "$had"; rm -rf "$t"; return 1
+    fi
+    # 3. every existing client config
+    local key; key="$(<"$d/psk")"
+    for f in "$d"/cfg-*.conf; do
+        [[ -e "$f" ]] || continue
+        if ! cfg_set_psk "$f" "$key"; then
+            PSK_ERR="could not add the PresharedKey to ${f##*/}"
+            psk_rollback "$t" "$d" "$np" "$had"; rm -rf "$t"; return 1
+        fi
+        b="${f##*/}"; b="${b#cfg-}"; PSK_CONFIGS+=("${b%.conf}")
+    done
+    # 4. live peer, last
+    if ! wg set "$WG_IF" peer "$pub" preshared-key "$d/psk" 2>/dev/null; then
+        PSK_ERR="wg set preshared-key failed on ${WG_IF}"
+        psk_rollback "$t" "$d" "$np" "$had"; rm -rf "$t"; return 1
+    fi
+    [[ "$res" == changed ]] && NEEDS_APPLY="true"
+    rm -rf "$t"
+    return 0
+}
+
+verb_set_psk() {
+    local rotate=no all="" days="" dry=no name=""
+    while (($#)); do
+        case "$1" in
+            --rotate)   rotate=yes; shift ;;
+            --all-idle) all=yes; days="${2:-}"; shift 2 || die "set-psk: --all-idle needs DAYS" ;;
+            --dry-run)  dry=yes; shift ;;
+            --)         shift ;;
+            -*)         die "set-psk: unknown option: $1" ;;
+            *)          [[ -z "$name" ]] || die "set-psk: one NAME only"; name="$1"; shift ;;
+        esac
+    done
+    if [[ -n "$all" ]]; then
+        [[ -z "$name" ]] || die "set-psk: NAME and --all-idle are mutually exclusive"
+        [[ "$rotate" == no ]] || die "set-psk: --rotate cannot be combined with --all-idle"
+        [[ "$days" =~ ^[0-9]{1,5}$ ]] || die "set-psk: --all-idle DAYS must be a whole number"
+    else
+        [[ "$dry" == no ]] || die "set-psk: --dry-run only applies to --all-idle"
+        [[ -n "$name" ]] || die "set-psk: NAME or --all-idle DAYS is required"
+        valid_name "$name" || die "invalid client name: $name"
+    fi
+    with_lock
+
+    if [[ -z "$all" ]]; then
+        local rc=0
+        set_psk_one "$name" "$rotate" || rc=$?
+        if ((rc)); then err "$PSK_ERR"; jq -nc --arg e "$PSK_ERR" '{error: $e}'; exit "$rc"; fi
+        jq -nc --arg name "$name" --argjson rotated "$([[ "$rotate" == yes ]] && echo true || echo false)" \
+               --argjson configs "$(printf '%s\n' ${PSK_CONFIGS[@]+"${PSK_CONFIGS[@]}"} | jq -Rsc 'split("\n")|map(select(length>0))')" \
+               --argjson needs_apply "$NEEDS_APPLY" \
+            '{name: $name, has_psk: true, rotated: $rotated, configs_updated: $configs,
+              persisted: true, live_applied: true, needs_apply: $needs_apply,
+              warning: "the client must re-import its config to keep connecting"}'
+        return 0
+    fi
+
+    # --all-idle: enabled wg-admin clients without a PSK and no handshake for DAYS days.
+    # Raw netplan/wg peers are not in CLIENTS_DIR and so are never considered.
+    local -A HS=(); local pk ts now cutoff
+    while IFS=$'\t' read -r pk ts; do [[ -n "$pk" ]] && HS[$pk]="${ts:-0}"; done \
+        < <(wg show "$WG_IF" latest-handshakes 2>/dev/null || true)
+    now="$(date +%s)"; cutoff=$(( now - days * 86400 ))
+    local d n pub hs rc nchg=0 nfail=0 s_psk=0 s_dis=0 s_act=0
+    local results="[]"
+    for d in "$CLIENTS_DIR"/*/; do
+        [[ -d "$d" ]] || continue
+        n="${d%/}"; n="${n##*/}"
+        [[ -s "${d}publickey" ]] || continue
+        pub="$(<"${d}publickey")"
+        if [[ -s "${d}psk" ]]; then s_psk=$((s_psk+1)); continue; fi
+        if ! peer_present "$pub"; then s_dis=$((s_dis+1)); continue; fi
+        hs="${HS[$pub]:-0}"
+        if [[ "$hs" != 0 ]] && (( hs > cutoff )); then s_act=$((s_act+1)); continue; fi
+        if [[ "$dry" == yes ]]; then
+            results="$(jq -c --arg n "$n" --argjson hs "$hs" '. + [{name: $n, status: "would-change", last_handshake: $hs}]' <<<"$results")"
+            nchg=$((nchg+1)); continue
+        fi
+        rc=0; set_psk_one "$n" no || rc=$?
+        if ((rc)); then
+            err "$n: $PSK_ERR"; nfail=$((nfail+1))
+            results="$(jq -c --arg n "$n" --arg e "$PSK_ERR" '. + [{name: $n, status: "failed", error: $e}]' <<<"$results")"
+        else
+            nchg=$((nchg+1))
+            results="$(jq -c --arg n "$n" --argjson hs "$hs" '. + [{name: $n, status: "changed", last_handshake: $hs}]' <<<"$results")"
+        fi
+    done
+    jq -nc --argjson dry "$([[ "$dry" == yes ]] && echo true || echo false)" --argjson days "$days" \
+           --argjson results "$results" --argjson changed "$nchg" --argjson failed "$nfail" \
+           --argjson s_psk "$s_psk" --argjson s_dis "$s_dis" --argjson s_act "$s_act" \
+           --argjson needs_apply "$NEEDS_APPLY" \
+        '{dry_run: $dry, idle_days: $days, results: $results, changed: $changed, failed: $failed,
+          skipped: {has_psk: $s_psk, not_enabled: $s_dis, recently_active: $s_act},
+          needs_apply: $needs_apply,
+          warning: "each changed client must re-import its config"}'
+    (( nfail == 0 )) || exit 1
 }
 
 verb_new_client() {
@@ -2493,6 +2675,8 @@ wg-admin - WireGuard client/config helper (one JSON object on stdout)
   wg-admin catalogue
   wg-admin list
   wg-admin new-client NAME [--ip A.B.C.D] [--psk]
+  wg-admin set-psk NAME [--rotate]         (give an existing client a PresharedKey)
+  wg-admin set-psk --all-idle DAYS [--dry-run]
   wg-admin add-config NAME CFG --routes id[,id...] [tunables]
   wg-admin add-config NAME CFG --preset tunnel-only|lab|lan|full [tunables]
   wg-admin get-config NAME CFG [--qr]
@@ -2544,6 +2728,7 @@ main() {
         catalogue)      verb_catalogue "$@" ;;
         list)           need_root; need_tools wg;                    verb_list "$@" ;;
         new-client)     need_root; need_tools wg ip;                 verb_new_client "$@" ;;
+        set-psk)        need_root; need_tools wg python3 flock;      verb_set_psk "$@" ;;
         add-config)     need_root; need_tools wg ip python3 flock;   verb_add_config "$@" ;;
         get-config)     need_root;                                   verb_get_config "$@" ;;
         del-config)     need_root; need_tools flock;                 verb_del_config "$@" ;;

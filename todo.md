@@ -11,4 +11,5 @@ Open work. Update in the same PR as the change.
 
 ## Done
 
+- 1.3.2: `set-psk` (single, `--rotate`, `--all-idle DAYS [--dry-run]`) and the "Add PSK..." UI action for existing clients. Not done: no UI for `--all-idle`; edge case - a client with no live peer cannot get a PSK (add-config first).
 - 1.3.0: first-run fixes (jq colour under a pty, IPAM `[object Object]`, prerequisite check, configurable networks, README accuracy, version drift).
