@@ -369,6 +369,30 @@ plugin was developed on an IPv4-only setup, so the IPv6 paths are untested.
 
 ---
 
+## Post-quantum encryption
+
+Harvest-now-decrypt-later is the threat: recorded tunnel traffic could be decrypted once a large quantum computer exists.
+
+| Item | PQ-protected? |
+|---|---|
+| The Cockpit page and its login (Cockpit's own TLS, host OpenSSL/GnuTLS) | Host-level: follows the host's TLS stack, not set here |
+| WireGuard tunnel, client with a unique PresharedKey | Yes: the PSK is mixed into the handshake, so a recorded session stays safe against a quantum attacker who breaks Curve25519 |
+| WireGuard tunnel, client without a PSK | No: Curve25519 only. Flagged "not PQ-hardened" |
+| Keys and signatures | WireGuard has no PQ KEM; there is no PQ option upstream |
+| At-rest keys (0600 files) | Symmetric/random, no change needed |
+
+**Setting:** `WG_PSK=required|optional` in `.env` (default `required`; seeded from `.envdefault`, anything else is refused by `wg-admin`).
+- `required`: every NEW client (`wg-admin new-client`) gets its own `wg genpsk` key, stored `0600` as `clients/<name>/psk`, written as `PresharedKey` into every config of that client, applied to the server peer with `wg set ... preshared-key`, and persisted in the netplan peer (`keys.shared` as a file path) so a reboot restores it. Never reused between clients.
+- `optional`: a client gets a PSK only with `wg-admin new-client NAME --psk`.
+
+**Existing peers** without a PSK keep working and are not changed (changing the server side alone would lock the client out). `wg-admin list` reports `has_psk`, `pq_status` ("PQ-hardened" / "not PQ-hardened") per client plus a `not_pq_hardened` count and the `psk_mode`; the Clients list shows a "not PQ-hardened" pill and the host peer table's Pre-shared key column says "no - not PQ-hardened". To harden a peer: delete the client and create it again (a new key pair, a new PSK, new config files), then hand over the new config over a PQ-protected channel (Cockpit over TLS 1.3 with a hybrid group).
+
+**Delivery:** the PSK is a secret equal in weight to the private key. It only travels inside the client configuration (QR, download), over the Cockpit session.
+
+**Not covered / future:** the handshake itself is still classical Curve25519; the PSK protects the session keys against a quantum attacker. Rosenpass (a PQ key exchange that feeds a WireGuard PSK and rotates it) is the documented future option.
+
+**Check:** `wg-admin list | jq '{psk_mode, not_pq_hardened}'`, and on the host `wg show wg0 preshared-keys` (a key, not `(none)`, per peer).
+
 ## Development notes
 
 There is no `node` on this host and none is wanted. Two things still work:

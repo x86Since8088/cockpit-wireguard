@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.1
+
+- Post-quantum hardening: `.env` `WG_PSK=required|optional` (default `required`). New clients get a unique `wg genpsk` PresharedKey written into their configs, applied to the server peer and persisted in netplan (`keys.shared`). `new-client --psk` for optional mode. `list` reports `has_psk`/`pq_status`/`not_pq_hardened`; the UI flags existing peers without a PSK as "not PQ-hardened". README section "Post-quantum encryption"; tests/wg-admin-psk-test.sh.
+
 ## 1.3.0
 
 First-run fixes so the plugin installs and looks right on a fresh host for someone other than its author.

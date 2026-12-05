@@ -119,3 +119,12 @@ WG_EXTRA_UNITS=
 # NetworkManager connection that owns the tunnel, if it is NM-managed (empty if
 # you use wg-quick or systemd-networkd).
 WG_NM_CONNECTION=
+
+# ------------------------------------------------------- post-quantum hardening
+
+# WireGuard has no post-quantum key exchange; a unique per-client PresharedKey is
+# the lever. required (default): every NEW client gets its own random PSK, written
+# into its generated configs and applied to the server peer. optional: no PSK
+# unless `wg-admin new-client NAME --psk` asks for one. Existing clients without a
+# PSK are flagged "not PQ-hardened" and never changed. Anything else is refused.
+WG_PSK=required

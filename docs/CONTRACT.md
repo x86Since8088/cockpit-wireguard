@@ -61,8 +61,8 @@ what "access 192.0.2.0/24 via a second config" means.
 
 ```
 wg-admin catalogue                         -> { networks:[...], presets:{...} }
-wg-admin list                              -> { clients:[ {name, ip, configs:[...], enabled, pubkey} ] }  (pubkey = WireGuard PUBLIC key, "" if none; never a private key or PSK)
-wg-admin new-client NAME [--ip A.B.C.D]    -> { name, ip, pubkey }
+wg-admin list                              -> { psk_mode, not_pq_hardened, clients:[ {name, ip, configs:[...], enabled, pubkey, has_psk, pq_hardened, pq_status} ] }  (pubkey = WireGuard PUBLIC key, "" if none; never a private key or PSK)
+wg-admin new-client NAME [--ip A.B.C.D] [--psk]   -> { name, ip, pubkey, has_psk }   (WG_PSK=required always adds a PSK)
 wg-admin add-config NAME CFG --routes a,b  -> { name, config, allowed_ips, path }
 wg-admin get-config NAME CFG [--qr]        -> { conf: "<text>", qr: "<png data url>" }
 wg-admin del-config NAME CFG               -> { ok:true }

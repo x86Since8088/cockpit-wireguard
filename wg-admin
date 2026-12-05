@@ -105,6 +105,10 @@ cfg_load || true      # deferred: --help and --version work without a config
 
 # Every verb that touches the host calls this first.
 need_config() {
+    case "${CFG[WG_PSK]:-required}" in
+        required|optional) ;;
+        *) die "WG_PSK must be required or optional (got: ${CFG[WG_PSK]})" 3 ;;
+    esac
     [[ -z $CFG_ERROR ]] && return 0
     die "not configured: $CFG_ERROR
   A deployed wg-admin reads $INSTALL_CONF, and that file names the .env it
@@ -171,6 +175,11 @@ DEFAULT_MTU="${CFG[WG_CLIENT_MTU]:-1420}"
 DEFAULT_KEEPALIVE="${CFG[WG_CLIENT_KEEPALIVE]:-25}"
 DEFAULT_DNS="${CFG[WG_CLIENT_DNS]:-8.8.8.8}"
 DEFAULT_PORT="${CFG[WG_LISTEN_PORT]:-51820}"
+# Post-quantum hardening (PQ-CRYPTO-STANDARD.md). WireGuard has no PQ key exchange;
+# a unique per-peer PresharedKey is the lever. required (default): every NEW client
+# gets one. optional: only new-client --psk gives one. Existing clients without one
+# are reported as not PQ-hardened, never changed.
+WG_PSK_MODE="${CFG[WG_PSK]:-required}"
 MTU_MIN=1280
 MTU_MAX=1500
 ENDPOINT_PLACEHOLDER="<PUBLIC-ENDPOINT>"
@@ -490,7 +499,7 @@ PY
     return 1
 }
 
-# netplan_peer <file> add|remove <pubkey> [allowed-ips-csv]
+# netplan_peer <file> add|remove <pubkey> [allowed-ips-csv] [psk-file]
 # Prints "changed" or "unchanged". Rewrites the YAML atomically, preserving
 # owner and mode, keeping a .wg-admin.bak copy, and re-parsing the result before
 # it is moved into place. It NEVER runs `netplan apply` - doing so would bounce
@@ -501,6 +510,7 @@ import os, shutil, sys, tempfile, yaml
 
 path, action, pub = sys.argv[1], sys.argv[2], sys.argv[3]
 aips = [x for x in (sys.argv[4].split(',') if len(sys.argv) > 4 else []) if x]
+pskfile = sys.argv[5] if len(sys.argv) > 5 else ''   # absolute path; netplan keys.shared (networkd) reads the key from it
 ifname = os.environ['WGADMIN_IF']
 pubs = set(x for x in pub.split(',') if x)
 
@@ -543,11 +553,18 @@ found = next((p for p in peers
 changed = False
 if action == 'add':
     if found is None:
-        peers.append({'keys': {'public': pub}, 'allowed-ips': list(aips)})
+        keys = {'public': pub}
+        if pskfile:
+            keys['shared'] = pskfile
+        peers.append({'keys': keys, 'allowed-ips': list(aips)})
         changed = True
-    elif list(found.get('allowed-ips') or []) != list(aips):
-        found['allowed-ips'] = list(aips)
-        changed = True
+    else:
+        if list(found.get('allowed-ips') or []) != list(aips):
+            found['allowed-ips'] = list(aips)
+            changed = True
+        if pskfile and found['keys'].get('shared') != pskfile:
+            found['keys']['shared'] = pskfile
+            changed = True
 elif action == 'remove':
     if found is not None:
         peers.remove(found)
@@ -589,15 +606,15 @@ print('changed' if changed else 'unchanged')
 PY
 }
 
-# Persist a peer; sets NEEDS_APPLY when the on-disk config actually changed.
+# Persist a peer (pskfile: path to its PresharedKey file, kept so a reboot restores the PSK); sets NEEDS_APPLY when the on-disk config actually changed.
 persist_peer() {
-    local action="$1" pub="$2" aips="${3:-}"
+    local action="$1" pub="$2" aips="${3:-}" pskfile="${4:-}"
     local np res
     np="$(netplan_file)" || {
         err "no netplan file defines tunnel ${WG_IF}; live change applied but NOT persisted"
         return 1
     }
-    res="$(netplan_peer "$np" "$action" "$pub" "$aips")" || {
+    res="$(netplan_peer "$np" "$action" "$pub" "$aips" "$pskfile")" || {
         err "failed to update ${np}"
         return 1
     }
@@ -919,7 +936,7 @@ client_configs() {
 # vetted by ipam_lru_candidate, and octet_free would (correctly) veto it
 # because the observed entry is exactly what makes it the reuse candidate.
 create_client() {
-    local name="$1" want_ip="${2:-}" force="${3:-}" d ip o
+    local name="$1" want_ip="${2:-}" force="${3:-}" want_psk="${4:-}" d ip o
     d="$(client_dir "$name")"
 
     if [[ -d "$d" ]]; then
@@ -948,8 +965,13 @@ create_client() {
         umask 077
         wg genkey > "$d/privatekey"
         wg pubkey < "$d/privatekey" > "$d/publickey"
+        # Unique 32 random bytes per client, never reused (PQ-CRYPTO-STANDARD.md).
+        if [[ "$WG_PSK_MODE" == "required" || "$want_psk" == "yes" ]]; then
+            wg genpsk > "$d/psk"
+        fi
     )
     chmod 0600 "$d/privatekey"
+    [[ -f "$d/psk" ]] && chmod 0600 "$d/psk"
     chmod 0644 "$d/publickey"
     printf '%s\n' "$ip" > "$d/ip"
     chmod 0644 "$d/ip"
@@ -1151,6 +1173,10 @@ build_conf() {
             echo
             echo "[Peer]"
             echo "PublicKey = ${spub}"
+            if [[ -s "$d/psk" ]]; then
+                echo "# Unique per-client PresharedKey: the post-quantum lever (WireGuard has no PQ KEM)."
+                echo "PresharedKey = $(<"$d/psk")"
+            fi
             echo "# Port ${EP_PORT} is the PUBLIC port clients dial; wg0 listens"
             echo "# locally on $(server_port) and the router translates between them."
             echo "Endpoint = ${ep}"
@@ -1205,25 +1231,31 @@ verb_catalogue() {
 }
 
 verb_list() {
-    local d name ip pub cfgjson enabled
+    local d name ip pub cfgjson enabled haspsk
     { for d in "$CLIENTS_DIR"/*/; do
         name="${d%/}"; name="${name##*/}"
         ip=""; if [[ -f "${d}ip" ]]; then ip="$(<"${d}ip")"; fi
         pub=""; if [[ -f "${d}publickey" ]]; then pub="$(<"${d}publickey")"; fi
         cfgjson="$(client_configs "$name" | jq -Rsc 'split("\n") | map(select(length > 0))')"
         if [[ -n "$pub" ]] && peer_present "$pub"; then enabled=true; else enabled=false; fi
+        # has_psk: the client has a unique PresharedKey. A client without one is NOT
+        # PQ-hardened (WireGuard has no PQ KEM; the PSK is the post-quantum lever).
+        if [[ -s "${d}psk" ]]; then haspsk=true; else haspsk=false; fi
         jq -nc --arg name "$name" --arg ip "$ip" --argjson configs "$cfgjson" \
-               --argjson enabled "$enabled" --arg pubkey "$pub" \
-               '{name: $name, ip: $ip, configs: $configs, enabled: $enabled, pubkey: $pubkey}'
-      done; } | jq -sc '{clients: .}'
+               --argjson enabled "$enabled" --arg pubkey "$pub" --argjson haspsk "$haspsk" \
+               '{name: $name, ip: $ip, configs: $configs, enabled: $enabled, pubkey: $pubkey,
+                 has_psk: $haspsk, pq_hardened: $haspsk,
+                 pq_status: (if $haspsk then "PQ-hardened" else "not PQ-hardened" end)}'
+      done; } | jq -sc --arg mode "$WG_PSK_MODE" '{psk_mode: $mode, clients: ., not_pq_hardened: ([.[] | select(.pq_hardened | not)] | length)}'
 }
 
 verb_new_client() {
-    local want_ip="" d
+    local want_ip="" d want_psk=""
     local -a pos=()
     while (($#)); do
         case "$1" in
             --ip) want_ip="${2:-}"; shift 2 ;;
+            --psk) want_psk="yes"; shift ;;
             --)   shift ;;
             -*)   die "new-client: unknown option: $1" ;;
             *)    pos+=("$1"); shift ;;
@@ -1250,15 +1282,17 @@ verb_new_client() {
         fi
     fi
 
-    create_client "$name" "$want_ip" "$force"
+    create_client "$name" "$want_ip" "$force" "$want_psk"
     d="$(client_dir "$name")"
     if [[ "$reused" == "true" ]]; then
         jq -nc --arg name "$name" --arg ip "$(<"$d/ip")" --arg pubkey "$(<"$d/publickey")" \
                --arg warning "$warning" \
-            '{name: $name, ip: $ip, pubkey: $pubkey, reused: true, warning: $warning}'
+               --argjson has_psk "$([[ -s "$d/psk" ]] && echo true || echo false)" \
+            '{name: $name, ip: $ip, pubkey: $pubkey, has_psk: $has_psk, reused: true, warning: $warning}'
     else
         jq -nc --arg name "$name" --arg ip "$(<"$d/ip")" --arg pubkey "$(<"$d/publickey")" \
-            '{name: $name, ip: $ip, pubkey: $pubkey}'
+               --argjson has_psk "$([[ -s "$d/psk" ]] && echo true || echo false)" \
+            '{name: $name, ip: $ip, pubkey: $pubkey, has_psk: $has_psk}'
     fi
 }
 
@@ -1327,10 +1361,12 @@ verb_add_config() {
     # `wg set` is a live, surgical change: it touches only this peer, so the
     # existing ELT peer and the running tunnel are unaffected.
     server_aips="${ip}/32"
-    wg set "$WG_IF" peer "$pub" allowed-ips "$server_aips" \
+    local -a pskargs=()
+    [[ -s "$d/psk" ]] && pskargs=(preshared-key "$d/psk")
+    wg set "$WG_IF" peer "$pub" allowed-ips "$server_aips" ${pskargs[@]+"${pskargs[@]}"} \
         || die "failed to apply peer to ${WG_IF}"
 
-    persist_peer add "$pub" "$server_aips" || persisted="false"
+    persist_peer add "$pub" "$server_aips" "${pskargs[1]:-}" || persisted="false"
 
     jq -nc --arg name "$name" --arg config "$cfg" --arg allowed_ips "$allowed" \
            --arg path "$(cfg_path "$name" "$cfg")" \
@@ -1344,7 +1380,8 @@ verb_add_config() {
            --argjson persisted "$persisted" \
            --argjson needs_apply "$NEEDS_APPLY" \
            --argjson endpoint_placeholder "$EP_PLACEHOLDER" \
-        '{name: $name, config: $config, allowed_ips: $allowed_ips, path: $path,
+           --argjson has_psk "$([[ -s "$d/psk" ]] && echo true || echo false)" \
+        '{name: $name, config: $config, has_psk: $has_psk, allowed_ips: $allowed_ips, path: $path,
           server_allowed_ips: $server_allowed_ips,
           endpoint: $endpoint, public_port: $public_port,
           mtu: $mtu, keepalive: $keepalive, dns: $dns,
@@ -2455,7 +2492,7 @@ wg-admin - WireGuard client/config helper (one JSON object on stdout)
 
   wg-admin catalogue
   wg-admin list
-  wg-admin new-client NAME [--ip A.B.C.D]
+  wg-admin new-client NAME [--ip A.B.C.D] [--psk]
   wg-admin add-config NAME CFG --routes id[,id...] [tunables]
   wg-admin add-config NAME CFG --preset tunnel-only|lab|lan|full [tunables]
   wg-admin get-config NAME CFG [--qr]
