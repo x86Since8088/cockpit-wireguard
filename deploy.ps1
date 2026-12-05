@@ -9,10 +9,10 @@
     two tunnel profiles. This script deploys exactly that, in the layout
     cockpit-secrets/source/docs/DEPLOY-CONTRACT.md section 1.2 defines:
 
-        C:\Program Files\edt1-wg\payload\   the payload, replaced wholesale
-        C:\ProgramData\edt1-wg\.env         operator config, seeded MISSING-ONLY
-        C:\ProgramData\edt1-wg\state\       the undo journal; survives upgrade
-        C:\ProgramData\edt1-wg\profiles\    the .conf files, for you to import
+        C:\Program Files\wg-client\payload\   the payload, replaced wholesale
+        C:\ProgramData\wg-client\.env         operator config, seeded MISSING-ONLY
+        C:\ProgramData\wg-client\state\       the undo journal; survives upgrade
+        C:\ProgramData\wg-client\profiles\    the .conf files, for you to import
 
     WHY NO SYMLINKS HERE. mklink needs elevation or Developer Mode,
     SeCreateSymbolicLink is an audited privilege, and junctions behave
@@ -42,7 +42,7 @@
     script's. Without the switch this script prints the exact command instead.
 
 .PARAMETER Uninstall
-    Remove payload\ and the profiles. Leaves C:\ProgramData\edt1-wg alone and
+    Remove payload\ and the profiles. Leaves C:\ProgramData\wg-client alone and
     says so.
 
 .EXAMPLE
@@ -52,7 +52,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$InstallTo = 'C:\Program Files\edt1-wg',
+    [string]$InstallTo = 'C:\Program Files\wg-client',
     [ValidateSet('split', 'full')][string]$Profile = 'split',
     [switch]$EnableHooks,
     [switch]$Uninstall
@@ -63,14 +63,14 @@ $ErrorActionPreference = 'Stop'
 
 $Self    = $MyInvocation.MyCommand.Path
 $Src     = Join-Path (Split-Path -Parent $Self) 'windows-client'
-$Project = 'edt1-wg'
+$Project = 'wg-client'
 $Data    = Join-Path $env:ProgramData $Project
 $Payload = Join-Path $InstallTo 'payload'
 $EnvFile = Join-Path $Data '.env'
 
 # ---- the declaration. One list, same idea as install.sh's manifest block. ----
 $PAYLOAD_FILES = @('wg-hooks.ps1')
-$PROFILES      = @{ split = 'edt1-split.conf'; full = 'edt1-full.conf' }
+$PROFILES      = @{ split = 'wg-split.conf'; full = 'wg-full.conf' }
 $ENVDEFAULT    = '.envdefault'
 $REQUIRED_ENV  = @('WG_TUNNEL_NAME', 'WG_UNDO_JOURNAL_DIR')
 

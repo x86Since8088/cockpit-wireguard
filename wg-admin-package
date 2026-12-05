@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# wg-admin-package - per-OS WireGuard client install bundle generator for EDT1.
+# wg-admin-package - per-OS WireGuard client install bundle generator.
 #
 # Dispatched from wg-admin as:
 #     wg-admin client-package NAME CFG --os windows|linux|pfsense|opnsense|freebsd
@@ -44,6 +44,12 @@
 # refused.
 #
 set -euo pipefail
+
+# jq colours its output when stdout is a terminal. Cockpit runs every helper
+# under a pty (see wireguard.js, COCKPIT 360 BRIDGE FD LEAK), so an unwrapped jq
+# emits ANSI escapes and the page reports "reply not JSON". Every jq call in this
+# file therefore goes through -M (monochrome).
+jq() { command jq -M "$@"; }
 shopt -s nullglob
 umask 077
 
@@ -1212,7 +1218,7 @@ fail=0
 ok()  { printf 'PASS  %s\n' "$*"; pass=$((pass+1)); }
 bad() { printf 'FAIL  %s\n' "$*"; fail=$((fail+1)); }
 
-# 1. Find the wg interface whose peer is the EDT1 server.
+# 1. Find the wg interface whose peer is the WireGuard server.
 IFACE=""
 for i in $(wg show interfaces 2>/dev/null); do
     if wg show "$i" peers 2>/dev/null | grep -qxF "$SERVER_PUB"; then
@@ -1437,7 +1443,7 @@ B. Tunnel
  3. Enable; Description: @BASE@. Listen Port: leave default (client role).
     Interface Keys: paste the PrivateKey value FROM THE CONF FILE - the
     public key derives automatically. Save Tunnel.
-C. Peer (the EDT1 server)
+C. Peer (the WireGuard server)
  4. VPN > WireGuard > Peers > Add Peer. Tunnel: tun_wg0 (@BASE@).
  5. Dynamic Endpoint: unchecked. Endpoint: @ENDPOINT_HOST@  Port:
     @ENDPOINT_PORT@ (this is the PUBLIC port the server is reached on -
@@ -1506,8 +1512,8 @@ B. Instance (this firewall's side of the tunnel)
     Listen port: leave empty (client role). Tunnel address: @ADDR_IP@/24
     (the tunnel network mask, so a gateway can live on it). MTU: @MTU@.
     Save.
-C. Peer (the EDT1 server)
- 4. VPN > WireGuard > Peers > Add. Enabled; Name: edt1-@CFG@.
+C. Peer (the WireGuard server)
+ 4. VPN > WireGuard > Peers > Add. Enabled; Name: wg-@CFG@.
     Public key: @SERVER_PUBKEY@
     Allowed IPs: @ALLOWED@
     Endpoint address: @ENDPOINT_HOST@; Endpoint port: @ENDPOINT_PORT@

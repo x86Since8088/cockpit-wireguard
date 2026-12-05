@@ -1,6 +1,6 @@
 # cockpit-wireguard, Windows client .envdefault
 #
-# Seeded by deploy.ps1 to C:\ProgramData\edt1-wg\.env, MISSING-ONLY. Same grammar
+# Seeded by deploy.ps1 to C:\ProgramData\wg-client\.env, MISSING-ONLY. Same grammar
 # as the Linux .envdefault and for the same reason: KEY=value, no export, no
 # interpolation, full-line comments only. See cockpit-secrets/source/docs/
 # DEPLOY-CONTRACT.md section 4.1.
@@ -13,9 +13,9 @@
 # %WIREGUARD_TUNNEL_NAME% and this is what it should match; it is also the name
 # shown in the WireGuard UI. Wrong value: the hooks run against a tunnel that
 # does not exist and the PostUp reachability check fails every time.
-WG_TUNNEL_NAME=edt1-split
+WG_TUNNEL_NAME=wg-split
 
-# The local container subnet on THIS machine that should reach edt1 through the
+# The local container subnet on THIS machine that should reach the server through the
 # tunnel. wg-hooks.ps1 adds a route for it on PostUp and removes it on PostDown.
 # Leave EMPTY to disable that handling entirely, which is correct on a laptop
 # that runs no containers.
@@ -24,4 +24,4 @@ WG_CONTAINER_SUBNET=
 # Where the hook script's undo journal is written. Under ProgramData because it
 # must survive an upgrade - the payload is replaced wholesale and a journal lost
 # mid-tunnel leaves routes and the forwarding flag un-restored.
-WG_UNDO_JOURNAL_DIR=C:\ProgramData\edt1-wg\state
+WG_UNDO_JOURNAL_DIR=C:\ProgramData\wg-client\state

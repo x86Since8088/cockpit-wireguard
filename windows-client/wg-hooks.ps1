@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    PreUp / PostUp / PreDown / PostDown hooks for the edt1 WireGuard tunnel on
+    PreUp / PostUp / PreDown / PostDown hooks for the WireGuard tunnel on
     Windows.
 
 .DESCRIPTION
@@ -16,7 +16,7 @@
       PostUp    Verify the tunnel actually carries traffic rather than merely
                 showing "Active", and enable IPv4 forwarding + a route for the
                 local container subnet so containers on this laptop can reach
-                edt1 through the tunnel.
+                the server through the tunnel.
       PreDown   Note that teardown started, so an interrupted PostDown is
                 distinguishable from one that never ran.
       PostDown  Replay the journal in reverse: restore forwarding to its prior
@@ -33,8 +33,8 @@
     Tunnel name. WireGuard passes %WIREGUARD_TUNNEL_NAME%.
 
 .PARAMETER ContainerSubnet
-    Local container subnet on this machine that should reach edt1 through the
-    tunnel (the ELT3 container range). Empty disables that handling.
+    Local container subnet on this machine that should reach the server through the
+    tunnel (a container range on this machine). Empty disables that handling.
 
 .NOTES
     Hooks are IGNORED by WireGuard for Windows unless script execution is
@@ -48,15 +48,15 @@ param(
     [string] $Phase,
 
     [string] $Interface       = $env:WIREGUARD_TUNNEL_NAME,
-    [string] $ContainerSubnet = '172.16.2.0/25',
-    [string] $TunnelGateway   = '172.16.0.1',
+    [string] $ContainerSubnet = '',
+    [string] $TunnelGateway   = '10.8.0.1',
     [string] $LogDir
 )
 
 $ErrorActionPreference = 'Continue'
 
 $TempRoot = if ($env:TEMP) { $env:TEMP } else { [System.IO.Path]::GetTempPath() }
-if (-not $LogDir) { $LogDir = Join-Path $TempRoot 'edt1-wg' }
+if (-not $LogDir) { $LogDir = Join-Path $TempRoot 'wg-client' }
 New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
 
 $Journal = Join-Path $LogDir 'undo.jsonl'
@@ -123,7 +123,7 @@ switch ($Phase) {
         else     { Write-HookLog "WARNING: $TunnelGateway did not answer - tunnel is up but not passing traffic" }
 
         # Containers on this laptop live on $ContainerSubnet and are announced to
-        # edt1 through this peer's AllowedIPs. For their traffic to actually
+        # the server through this peer's AllowedIPs. For their traffic to actually
         # leave via the tunnel this host must forward IPv4.
         if ($ContainerSubnet) {
             $ifIdx = (Get-NetAdapter | Where-Object { $_.Name -eq $Interface } |
