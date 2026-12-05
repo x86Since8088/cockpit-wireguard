@@ -36,7 +36,7 @@ ok "alice carries pubkey" "$([[ "$(j "$out" '.clients[]|select(.name=="alice").p
 ok "bob carries pubkey" "$([[ "$(j "$out" '.clients[]|select(.name=="bob").pubkey')" == "$PUB2" ]] && echo 1)"
 ok "client without a key file gets empty pubkey" "$([[ "$(j "$out" '.clients[]|select(.name=="nokey").pubkey')" == "" ]] && echo 1)"
 ok "existing fields intact (name, ip, configs, enabled)" "$([[ "$(j "$out" '.clients[]|select(.name=="alice")|[.name,.ip,.configs[0],.enabled]|join(",")')" == "alice,172.16.0.2,laptop,true" && "$(j "$out" '.clients[]|select(.name=="bob").enabled')" == false ]] && echo 1)"
-ok "every client has exactly the 5 expected keys" "$([[ "$(j "$out" '[.clients[]|keys|join(",")]|unique|join(";")')" == "configs,enabled,ip,name,pubkey" ]] && echo 1)"
+ok "every client has exactly the 5 contract keys plus the 4 additive PSK keys" "$([[ "$(j "$out" '[.clients[]|keys|join(",")]|unique|join(";")')" == "configs,enabled,has_psk,ip,name,pq_hardened,pq_status,pubkey" ]] && echo 1)"
 ok "no private key or PSK in list output" "$([[ "$out" != *PRIVSECRET* && "$out" != *PSKSECRET* && "$out" != *PrivateKey* && "$out" != *PresharedKey* ]] && echo 1)"
 
 echo; echo "TOTAL: $pass passed, $fail failed"
