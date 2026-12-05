@@ -46,6 +46,15 @@ elif a[0] == "set":
 else: sys.exit("unsupported: " + " ".join(a))
 PY
 chmod +x "$T/bin/wg"
+# MOCK netplan: the real one must never run in a test (it would regenerate the host's /run files).
+# `netplan generate` succeeds unless $MOCKNP_FAIL names an existing file (then it prints the NM error, exit 1).
+cat > "$T/bin/netplan" <<'SH'
+#!/bin/bash
+echo "$*" >> "${MOCKNP_LOG:-/dev/null}"
+if [[ -n "${MOCKNP_FAIL:-}" && -e "$MOCKNP_FAIL" ]]; then echo "wg0: shared key needs to be base64 encoded when using the NM backend" >&2; exit 1; fi
+exit 0
+SH
+chmod +x "$T/bin/netplan"
 export MOCKWG="$T/wg.json" PATH="$T/bin:$PATH"
 
 cat > "$T/np.yaml" <<'Y'
@@ -58,6 +67,7 @@ network:
 Y
 
 # ---- load wg-admin without dispatching ----------------------------------------
+printf "WG_INTERFACE=wg0\n" > "$T/test.env"; export WG_ADMIN_ENV="$T/test.env"   # never read the host .env
 # shellcheck disable=SC1090
 source "$HERE/../wg-admin"
 set +e

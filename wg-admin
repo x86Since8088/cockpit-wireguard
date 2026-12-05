@@ -499,7 +499,10 @@ PY
     return 1
 }
 
-# netplan_peer <file> add|remove|set-psk <pubkey> [allowed-ips-csv] [psk-file]
+# netplan_peer <file> add|remove|set-psk|inline-psk <pubkey> [allowed-ips-csv] [psk-file]
+# keys.shared is written in the form of the tunnel's keys.private (inline base64 for NetworkManager);
+# inline-psk (pubkey arg ignored) migrates path-form keys.shared on an NM tunnel to inline. After every
+# write `netplan generate` must pass (when netplan exists) or the previous file is restored and it fails.
 # set-psk only sets keys.shared on the EXISTING peer with that public key (fails when
 # there is none) and touches nothing else.
 # Prints "changed" or "unchanged". Rewrites the YAML atomically, preserving
@@ -508,11 +511,11 @@ PY
 # the wg0 connection and cut the live tunnel.
 netplan_peer() {
     WGADMIN_IF="$WG_IF" python3 - "$@" <<'PY'
-import os, shutil, sys, tempfile, yaml
+import os, re, shutil, subprocess, sys, tempfile, yaml
 
 path, action, pub = sys.argv[1], sys.argv[2], sys.argv[3]
 aips = [x for x in (sys.argv[4].split(',') if len(sys.argv) > 4 else []) if x]
-pskfile = sys.argv[5] if len(sys.argv) > 5 else ''   # absolute path; netplan keys.shared (networkd) reads the key from it
+pskfile = sys.argv[5] if len(sys.argv) > 5 else ''   # absolute path of the client's psk file; its CONTENT is what netplan gets (see shared_value)
 ifname = os.environ['WGADMIN_IF']
 pubs = set(x for x in pub.split(',') if x)
 
@@ -543,8 +546,41 @@ def quote_values(o):
     return o
 
 
+KEY_RE = re.compile(r'^[A-Za-z0-9+/]{43}=$')
+
+
+def tunnel_is_nm(data, tun):
+    """True when the NetworkManager backend renders this tunnel (tunnel renderer, else network renderer)."""
+    r = tun.get('renderer') or data['network'].get('renderer') or ''
+    return str(r).lower() == 'networkmanager'
+
+
+def private_is_path(tun):
+    k = (tun.get('keys') or {}).get('private')
+    return isinstance(k, str) and k.startswith('/')
+
+
+def shared_value(data, tun, pskpath):
+    """keys.shared in the SAME form the tunnel uses for keys.private.
+
+    NetworkManager needs inline base64 ("shared key needs to be base64 encoded when
+    using the NM backend" - netplan generate fails otherwise and wg0 is gone at the next
+    boot). A file path is only written when keys.private is a path AND the renderer is
+    not NetworkManager. Unsure (no private key, inline private key) -> inline, which both
+    renderers accept. The key is validated before it is written; it is never printed.
+    """
+    with open(pskpath) as fh:
+        key = fh.read().strip()
+    if not KEY_RE.match(key):
+        sys.exit('psk file does not hold a 44-character base64 key: ' + pskpath)
+    if private_is_path(tun) and not tunnel_is_nm(data, tun):
+        return pskpath
+    return key
+
+
 with open(path) as fh:
-    data = yaml.safe_load(fh)
+    orig_bytes = fh.read()
+data = yaml.safe_load(orig_bytes)
 
 tun = data['network']['tunnels'][ifname]
 peers = tun.get('peers') or []
@@ -553,28 +589,44 @@ found = next((p for p in peers
               and (p.get('keys') or {}).get('public') == pub), None)
 
 changed = False
+sharedv = shared_value(data, tun, pskfile) if (pskfile and action in ('add', 'set-psk')) else ''
 if action == 'add':
     if found is None:
         keys = {'public': pub}
         if pskfile:
-            keys['shared'] = pskfile
+            keys['shared'] = sharedv
         peers.append({'keys': keys, 'allowed-ips': list(aips)})
         changed = True
     else:
         if list(found.get('allowed-ips') or []) != list(aips):
             found['allowed-ips'] = list(aips)
             changed = True
-        if pskfile and found['keys'].get('shared') != pskfile:
-            found['keys']['shared'] = pskfile
+        if pskfile and found['keys'].get('shared') != sharedv:
+            found['keys']['shared'] = sharedv
             changed = True
 elif action == 'set-psk':
     if found is None:
         sys.exit('no peer with that public key in ' + path)
     if not pskfile:
         sys.exit('set-psk needs a psk file path')
-    if found['keys'].get('shared') != pskfile:
-        found['keys']['shared'] = pskfile
+    if found['keys'].get('shared') != sharedv:
+        found['keys']['shared'] = sharedv
         changed = True
+elif action == 'inline-psk':
+    # migration: path-form keys.shared on a NetworkManager tunnel -> inline base64. Idempotent.
+    if tunnel_is_nm(data, tun):
+        for p in peers:
+            sh = (p.get('keys') or {}).get('shared') if isinstance(p, dict) else None
+            if isinstance(sh, str) and sh.startswith('/'):
+                try:
+                    with open(sh) as fh:
+                        key = fh.read().strip()
+                except OSError as e:
+                    sys.exit('cannot read the psk file %s: %s' % (sh, e.strerror))
+                if not KEY_RE.match(key):
+                    sys.exit('psk file does not hold a 44-character base64 key: ' + sh)
+                p['keys']['shared'] = key
+                changed = True
 elif action == 'remove':
     if found is not None:
         peers.remove(found)
@@ -592,28 +644,60 @@ if peers:
 else:
     tun.pop('peers', None)
 
-if changed:
-    st = os.stat(path)
-    shutil.copy2(path, path + '.wg-admin.bak')
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix='.wg-admin.')
-    os.close(fd)
+def atomic_write(dst, payload_writer):
+    """temp file in the same directory (mkstemp = 0600 from creation), then os.replace; the file stays 0600 root."""
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(dst), prefix='.wg-admin.')
     try:
-        with open(tmp, 'w') as fh:
-            yaml.safe_dump(quote_values(data), fh, default_flow_style=False,
-                           sort_keys=False, width=10000, allow_unicode=True)
-        with open(tmp) as fh:            # never install a file we cannot re-read
-            check = yaml.safe_load(fh)
-        assert check['network']['tunnels'][ifname]['mode'] == 'wireguard'
-        os.chmod(tmp, st.st_mode & 0o7777)
-        os.chown(tmp, st.st_uid, st.st_gid)
-        os.replace(tmp, path)
+        with os.fdopen(fd, 'w') as fh:
+            payload_writer(fh)
+        os.chmod(tmp, 0o600)
+        if os.geteuid() == 0:
+            os.chown(tmp, 0, 0)
+        return tmp
     except BaseException:
         if os.path.exists(tmp):
             os.unlink(tmp)
         raise
 
+
+if changed:
+    bak = path + '.wg-admin.bak'
+    fd = os.open(bak, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'w') as fh:
+        fh.write(orig_bytes)
+    tmp = atomic_write(path, lambda fh: yaml.safe_dump(
+        quote_values(data), fh, default_flow_style=False, sort_keys=False,
+        width=10000, allow_unicode=True))
+    try:
+        with open(tmp) as fh:            # never install a file we cannot re-read
+            check = yaml.safe_load(fh)
+        assert check['network']['tunnels'][ifname]['mode'] == 'wireguard'
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+    # Self-check: a file `netplan generate` rejects breaks wg0 at the next boot/apply. Refuse
+    # to finish such a write: put the previous file back (atomically) and fail.
+    if shutil.which('netplan'):
+        r = subprocess.run(['netplan', 'generate'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        if r.returncode != 0:
+            rt = atomic_write(path, lambda fh: fh.write(orig_bytes))
+            os.replace(rt, path)
+            msg = (r.stdout or '').strip().splitlines()
+            sys.exit('netplan generate rejected the change (previous file restored): ' + (msg[-1] if msg else 'exit %d' % r.returncode))
+
 print('changed' if changed else 'unchanged')
 PY
+}
+
+# fix-netplan-psk: migrate path-form keys.shared on a NetworkManager-rendered tunnel to inline
+# base64 (1.3.1/1.3.2 wrote paths, which `netplan generate` rejects under NM). Idempotent.
+verb_fix_netplan_psk() {
+    local np res
+    np="$(netplan_file)" || { jq -nc '{changed: false, note: "no netplan file defines the tunnel"}'; return 0; }
+    res="$(netplan_peer "$np" inline-psk "" "" "")" || die "fix-netplan-psk failed on ${np}: ${res##*$'\n'}"
+    jq -nc --arg r "$res" --arg f "$np" '{changed: ($r == "changed"), file: $f}'
 }
 
 # Persist a peer (pskfile: path to its PresharedKey file, kept so a reboot restores the PSK); sets NEEDS_APPLY when the on-disk config actually changed.
@@ -2677,6 +2761,7 @@ wg-admin - WireGuard client/config helper (one JSON object on stdout)
   wg-admin new-client NAME [--ip A.B.C.D] [--psk]
   wg-admin set-psk NAME [--rotate]         (give an existing client a PresharedKey)
   wg-admin set-psk --all-idle DAYS [--dry-run]
+  wg-admin fix-netplan-psk                 (convert path-form keys.shared to inline on an NM tunnel; idempotent)
   wg-admin add-config NAME CFG --routes id[,id...] [tunables]
   wg-admin add-config NAME CFG --preset tunnel-only|lab|lan|full [tunables]
   wg-admin get-config NAME CFG [--qr]
@@ -2729,6 +2814,7 @@ main() {
         list)           need_root; need_tools wg;                    verb_list "$@" ;;
         new-client)     need_root; need_tools wg ip;                 verb_new_client "$@" ;;
         set-psk)        need_root; need_tools wg python3 flock;      verb_set_psk "$@" ;;
+        fix-netplan-psk) need_root; need_tools python3;              verb_fix_netplan_psk "$@" ;;
         add-config)     need_root; need_tools wg ip python3 flock;   verb_add_config "$@" ;;
         get-config)     need_root;                                   verb_get_config "$@" ;;
         del-config)     need_root; need_tools flock;                 verb_del_config "$@" ;;
