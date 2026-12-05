@@ -2037,6 +2037,9 @@
             body.appendChild(configTable(client));
         }
 
+        if (client.hasPsk === false && client.enabled)
+            body.appendChild(pskRow(client));
+
         if (open) {
             body.appendChild(builderPanel(client));
             body.appendChild(dangerRow(client));
@@ -2126,6 +2129,38 @@
 
         table.appendChild(tbody);
         return el("div", { cls: "wg-table-wrap" }, table);
+    }
+
+    /* "Add PSK" for a client that shows "not PQ-hardened": same inline confirm pattern as dangerRow. */
+    function pskRow(client) {
+        var ckey = "setpsk/" + client.name;
+        var row = el("div", { cls: "wgc-actions" });
+        if (ui.confirm[ckey]) {
+            row.appendChild(el("span", { cls: "wg-subtle", text:
+                "Give " + client.name + " a unique PresharedKey? Its " + client.configs.length +
+                " config(s) are regenerated and the server peer changes at once, so the device " +
+                "stops connecting until you re-import the new config (Show config / Package)." }));
+            row.appendChild(button("Confirm add PSK", "danger", function () {
+                delete ui.confirm[ckey];
+                mutate(ckey, ["set-psk", client.name], {
+                    ok: "PSK added to “" + client.name + "”",
+                    detail: "Hand the device its new config: the old one no longer connects.",
+                    fail: "Could not add a PSK to “" + client.name + "”"
+                });
+            }));
+            row.appendChild(button("Cancel", "", function () {
+                delete ui.confirm[ckey]; paintBody();
+            }));
+        } else if (ui.busy[ckey]) {
+            var pb = button(ui.busy[ckey] === "queued" ? "Queued…" : "Adding PSK…", "", function () {});
+            pb.disabled = true;
+            row.appendChild(pb);
+        } else {
+            row.appendChild(button("Add PSK…", "", function () {
+                ui.confirm[ckey] = true; paintBody();
+            }, "Make this client PQ-hardened with a unique PresharedKey. The client must re-import its config."));
+        }
+        return row;
     }
 
     function dangerRow(client) {

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.2
+
+- `wg-admin set-psk NAME [--rotate]`: give an EXISTING client a unique PresharedKey. Refuses when it already has one unless `--rotate`. Atomic and ordered: key file (`clients/<name>/psk`, 0600) -> netplan `keys.shared` -> every `cfg-*.conf` gains `PresharedKey` (no other line changes) -> live `wg set ... preshared-key` last; any earlier failure rolls back and leaves the live peer untouched. The key is never printed.
+- `wg-admin set-psk --all-idle DAYS [--dry-run]`: the same for every enabled client without a PSK whose peer has had no handshake for DAYS days (never connected counts as idle). Raw netplan/wg peers are never touched.
+- Clients list: "Add PSK..." action (inline confirm warning that the device must re-import its config) on clients that show "not PQ-hardened".
+- Tests: tests/wg-admin-setpsk-test.sh (incl. the edy agent enroll flow: get-config, new-client and add-config keep/carry the PSK).
+
 ## 1.3.1
 
 - Post-quantum hardening: `.env` `WG_PSK=required|optional` (default `required`). New clients get a unique `wg genpsk` PresharedKey written into their configs, applied to the server peer and persisted in netplan (`keys.shared`). `new-client --psk` for optional mode. `list` reports `has_psk`/`pq_status`/`not_pq_hardened`; the UI flags existing peers without a PSK as "not PQ-hardened". README section "Post-quantum encryption"; tests/wg-admin-psk-test.sh.
