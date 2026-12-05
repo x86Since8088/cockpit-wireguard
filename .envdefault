@@ -75,3 +75,12 @@ WG_POLICY_INTERVAL=10
 # tmpfs: this is per-boot state and MUST NOT survive a reboot, or a restart
 # treats every already-connected peer as a fresh connect.
 WG_POLICY_WATCH_STATE=/run/wg-policy-watch.state
+
+# ------------------------------------------------------- post-quantum hardening
+
+# WireGuard has no post-quantum key exchange; a unique per-client PresharedKey is
+# the lever. required (default): every NEW client gets its own random PSK, written
+# into its generated configs and applied to the server peer. optional: no PSK
+# unless `wg-admin new-client NAME --psk` asks for one. Existing clients without a
+# PSK are flagged "not PQ-hardened" and never changed. Anything else is refused.
+WG_PSK=required

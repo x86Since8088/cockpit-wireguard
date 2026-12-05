@@ -1077,6 +1077,8 @@
                 name: firstOf(c, ["name", "client", "id"]),
                 ip: firstOf(c, ["ip", "address", "tunnel_ip"]),
                 enabled: (c.enabled === undefined) ? true : truthy(c.enabled),
+                /* has_psk absent (older wg-admin) is unknown, not "not hardened" */
+                hasPsk: (c.has_psk === undefined) ? null : truthy(c.has_psk),
                 configs: configs.map(function (cf) {
                     if (typeof cf === "string") return { name: cf, allowed: "" };
                     cf = cf || {};
@@ -1984,6 +1986,11 @@
             title: "tunnel address" }));
         head.appendChild(pill(client.enabled ? "enabled" : "disabled",
                               client.enabled ? "ok" : "warn"));
+        if (client.hasPsk === false) {
+            var np = pill("not PQ-hardened", "warn");
+            np.title = "No unique PresharedKey: WireGuard has no post-quantum key exchange, the PSK is the lever. See README: Post-quantum encryption.";
+            head.appendChild(np);
+        }
         head.appendChild(pill(client.configs.length +
             (client.configs.length === 1 ? " config" : " configs"),
             client.configs.length ? "" : "warn"));

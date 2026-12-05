@@ -60,7 +60,7 @@ what "access 192.168.2.0/24 via a second config" means.
 ```
 wg-admin catalogue                         -> { networks:[...], presets:{...} }
 wg-admin list                              -> { clients:[ {name, ip, configs:[...], enabled} ] }
-wg-admin new-client NAME [--ip A.B.C.D]    -> { name, ip, pubkey }
+wg-admin new-client NAME [--ip A.B.C.D] [--psk]   -> { name, ip, pubkey, has_psk }   (WG_PSK=required always adds a PSK)
 wg-admin add-config NAME CFG --routes a,b  -> { name, config, allowed_ips, path }
 wg-admin get-config NAME CFG [--qr]        -> { conf: "<text>", qr: "<png data url>" }
 wg-admin del-config NAME CFG               -> { ok:true }

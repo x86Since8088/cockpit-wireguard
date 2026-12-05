@@ -1288,8 +1288,9 @@
                                       title: p.tx + " bytes" }));
             tr.appendChild(el("td", { cls: "nowrap mono",
                                       text: p.keepalive ? p.keepalive + "s" : "off" }));
-            tr.appendChild(el("td", { cls: "nowrap", text: p.presharedKey ? "yes" : "no",
-                title: "pre-shared key values are never read or displayed" }));
+            tr.appendChild(el("td", { cls: "nowrap", text: p.presharedKey ? "yes" : "no - not PQ-hardened",
+                title: p.presharedKey ? "pre-shared key values are never read or displayed"
+                    : "no PresharedKey: this peer's tunnel key exchange is classical only (see README: Post-quantum encryption)" }));
 
             if (managed) {
                 var rm = el("button", { cls: "wg-btn danger sm",

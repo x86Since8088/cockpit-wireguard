@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.0
+
+- Post-quantum hardening: `.env` `WG_PSK=required|optional` (default `required`). New clients get a unique `wg genpsk` PresharedKey written into their configs, applied to the server peer and persisted in netplan (`keys.shared`). `new-client --psk` for optional mode. `list` reports `has_psk`/`pq_status`/`not_pq_hardened`; the UI flags existing peers without a PSK as "not PQ-hardened". README section "Post-quantum encryption"; tests/wg-admin-psk-test.sh.
+
 ## 1.2.1
 
 - Fix: the wg-trash-purge.service.in header comment contained a literal placeholder token, which install.sh's unrendered-placeholder check rejected, aborting the install after the payload was linked.
