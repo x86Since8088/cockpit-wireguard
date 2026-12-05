@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.3
+
+- Fix (urgent): `new-client` (1.3.1, `WG_PSK=required`) and `set-psk` (1.3.2) persisted the PSK in netplan as `keys.shared: /etc/wireguard/clients/<name>/psk`, a file PATH. On a tunnel rendered by NetworkManager (`renderer: NetworkManager`, inline `keys.private`) `netplan generate` rejects that ("shared key needs to be base64 encoded when using the NM backend"), so wg0 broke entirely at the next reboot or `netplan apply`.
+- `keys.shared` is now written in the form the tunnel uses for `keys.private`: inline base64 for NetworkManager (and whenever unsure), a path only when `keys.private` is a path AND the renderer is not NetworkManager. The key must match `^[A-Za-z0-9+/]{43}=$` before it is written. The netplan file is replaced atomically (temp file created 0600, `os.replace`) and stays 0600 root.
+- Self-check: after every netplan write `wg-admin` runs `netplan generate` (when netplan is installed). If it fails, the previous file is restored and the operation fails like the other failure paths (`set-psk` rolls everything back; `add-config`/`new-client` report `persisted: false`).
+- Migration: `wg-admin fix-netplan-psk` converts any existing path-form `keys.shared` on an NM-rendered tunnel to inline (idempotent; prints `{changed, file}`, never the key). `install.sh` runs it when root and netplan are present, so `deploy.sh` covers other hosts. It never runs `netplan apply`.
+- Tests: tests/wg-admin-netplan-inline-test.sh (NM inline/network-level/path-private/networkd fixtures, migration + idempotence, mocked `netplan generate` failure rollback); every suite now mocks `netplan` and ignores the host `.env`.
+
 ## 1.3.2
 
 - `wg-admin set-psk NAME [--rotate]`: give an EXISTING client a unique PresharedKey. Refuses when it already has one unless `--rotate`. Atomic and ordered: key file (`clients/<name>/psk`, 0600) -> netplan `keys.shared` -> every `cfg-*.conf` gains `PresharedKey` (no other line changes) -> live `wg set ... preshared-key` last; any earlier failure rolls back and leaves the live peer untouched. The key is never printed.

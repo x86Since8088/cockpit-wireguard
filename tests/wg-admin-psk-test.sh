@@ -41,6 +41,15 @@ elif a[0] == "set":
 else: sys.exit("unsupported: " + " ".join(a))
 PY
 chmod +x "$T/bin/wg"
+# MOCK netplan: the real one must never run in a test (it would regenerate the host's /run files).
+# `netplan generate` succeeds unless $MOCKNP_FAIL names an existing file (then it prints the NM error, exit 1).
+cat > "$T/bin/netplan" <<'SH'
+#!/bin/bash
+echo "$*" >> "${MOCKNP_LOG:-/dev/null}"
+if [[ -n "${MOCKNP_FAIL:-}" && -e "$MOCKNP_FAIL" ]]; then echo "wg0: shared key needs to be base64 encoded when using the NM backend" >&2; exit 1; fi
+exit 0
+SH
+chmod +x "$T/bin/netplan"
 export MOCKWG="$T/wg.json" PATH="$T/bin:$PATH"
 cat > "$T/np.yaml" <<'Y'
 network:
@@ -50,6 +59,7 @@ network:
       mode: wireguard
       peers: []
 Y
+printf "WG_INTERFACE=wg0\n" > "$T/test.env"; export WG_ADMIN_ENV="$T/test.env"   # never read the host .env
 # shellcheck disable=SC1090
 source "$HERE/../wg-admin"
 set +e
@@ -75,7 +85,7 @@ ok "add-config reports has_psk" "$([[ "$(j "$out" .has_psk)" == true ]] && echo 
 ok "client config carries the PresharedKey" "$(grep -q "^PresharedKey = $(<"$CLIENTS_DIR/alice/psk")$" "$CLIENTS_DIR/alice/cfg-laptop.conf" && echo 1)"
 ok "config file stays 0600" "$([[ "$(stat -c %a "$CLIENTS_DIR/alice/cfg-laptop.conf")" == 600 ]] && echo 1)"
 ok "server peer got the same PSK (wg set preshared-key)" "$(grep -q "$(<"$CLIENTS_DIR/alice/psk")" "$MOCKWG" && echo 1)"
-ok "netplan persists keys.shared as the psk file path" "$(grep -q "shared: \"$CLIENTS_DIR/alice/psk\"" "$T/np.yaml" && echo 1)"
+ok "netplan persists keys.shared INLINE (fixture has no keys.private -> unsure -> inline)" "$(grep -q "shared: \"$(<"$CLIENTS_DIR/alice/psk")\"" "$T/np.yaml" && ! grep -q "shared: \"/" "$T/np.yaml" && echo 1)"
 
 echo "== existing client without a PSK is flagged, not changed"
 mkdir -p "$CLIENTS_DIR/legacy"; echo priv > "$CLIENTS_DIR/legacy/privatekey"; echo LEGACYPUB= > "$CLIENTS_DIR/legacy/publickey"; echo 172.16.0.50 > "$CLIENTS_DIR/legacy/ip"

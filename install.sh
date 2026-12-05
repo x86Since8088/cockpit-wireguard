@@ -697,10 +697,23 @@ if [[ $KIND == deployed ]]; then
     say "self-sustaining: every link resolves inside $ROOT_REAL; every unit path is inside it or on a system prefix"
 fi
 
+# --- netplan PSK migration (1.3.3) ---------------------------------------------
+# 1.3.1/1.3.2 wrote keys.shared as a FILE PATH, which `netplan generate` rejects on a
+# NetworkManager-rendered tunnel (wg0 would vanish at the next boot/apply). Convert any such
+# path to inline base64. Idempotent (a second run reports changed:false), rewrites only
+# /etc/netplan/*.yaml for the tunnel, never runs `netplan apply`, never touches the live tunnel.
+if [[ $EUID -eq 0 && -x "$SBINDIR/wg-admin" ]] && command -v netplan >/dev/null 2>&1; then
+    if mig=$("$SBINDIR/wg-admin" fix-netplan-psk 2>&1); then
+        say "netplan PSK migration: $mig"
+    else
+        warn "netplan PSK migration failed (run: wg-admin fix-netplan-psk): $mig"
+    fi
+fi
+
 echo
 echo "Done. $KIND install of $PROJECT."
 echo "  Reload the Cockpit page; log out and back in for a changed menu entry."
-echo "  cockpit.socket was NOT restarted and no WireGuard state was changed."
+echo "  cockpit.socket was NOT restarted and no live WireGuard state was changed."
 if [[ $KIND == dev ]]; then
     echo
     echo "  This is a DEV install: the page is symlinked into $SRC."

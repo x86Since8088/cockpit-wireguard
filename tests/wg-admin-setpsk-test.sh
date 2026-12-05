@@ -40,6 +40,15 @@ elif a[0] == "set":
 else: sys.exit("unsupported: " + " ".join(a))
 PY
 chmod +x "$T/bin/wg"
+# MOCK netplan: the real one must never run in a test (it would regenerate the host's /run files).
+# `netplan generate` succeeds unless $MOCKNP_FAIL names an existing file (then it prints the NM error, exit 1).
+cat > "$T/bin/netplan" <<'SH'
+#!/bin/bash
+echo "$*" >> "${MOCKNP_LOG:-/dev/null}"
+if [[ -n "${MOCKNP_FAIL:-}" && -e "$MOCKNP_FAIL" ]]; then echo "wg0: shared key needs to be base64 encoded when using the NM backend" >&2; exit 1; fi
+exit 0
+SH
+chmod +x "$T/bin/netplan"
 export MOCKWG="$T/wg.json" PATH="$T/bin:$PATH"
 cat > "$T/np.yaml" <<'Y'
 network:
@@ -49,6 +58,7 @@ network:
       mode: wireguard
       peers: []
 Y
+printf "WG_INTERFACE=wg0\n" > "$T/test.env"; export WG_ADMIN_ENV="$T/test.env"   # never read the host .env
 # shellcheck disable=SC1090
 source "$HERE/../wg-admin"
 set +e
@@ -103,7 +113,7 @@ ok "exit 0, JSON says has_psk + both configs" "$([[ $rc == 0 && "$(j "$out" .has
 K="$(<"$CLIENTS_DIR/alice/psk")"
 ok "key file 0600, 44 chars" "$([[ "$(stat -c %a "$CLIENTS_DIR/alice/psk")" == 600 && "$(wc -c < "$CLIENTS_DIR/alice/psk")" == 45 ]] && echo 1)"
 ok "key never printed" "$(grep -qF "$K" <<<"$out$(<"$T/stderr")" || echo 1)"
-ok "netplan keys.shared set on alice's peer" "$(grep -q "shared: \"$CLIENTS_DIR/alice/psk\"" "$T/np.yaml" && echo 1)"
+ok "netplan keys.shared set on alice's peer" "$(grep -q "shared: \"$(<"$CLIENTS_DIR/alice/psk")\"" "$T/np.yaml" && echo 1)"
 ok "raw netplan peer untouched" "$(python3 -c "
 import yaml,sys
 p=yaml.safe_load(open('$T/np.yaml'))['network']['tunnels']['wg0']['peers']
@@ -141,7 +151,7 @@ WG_PSK_MODE=required; run verb_new_client alice >/dev/null; WG_PSK_MODE=optional
 ok "(b) ... also under WG_PSK=required" "$([[ "$(<"$CLIENTS_DIR/alice/psk")" == "$K2" ]] && echo 1)"
 out="$(run verb_add_config alice tablet --routes tunnel)"
 ok "(c) add-config after set-psk includes the PSK" "$([[ "$(j "$out" .has_psk)" == true ]] && grep -qxF "PresharedKey = $K2" "$CLIENTS_DIR/alice/cfg-tablet.conf" && echo 1)"
-ok "(c) ... and netplan/live still carry it" "$(grep -q "shared: \"$CLIENTS_DIR/alice/psk\"" "$T/np.yaml" && python3 -c "
+ok "(c) ... and netplan/live still carry it" "$(grep -q "shared: \"$(<"$CLIENTS_DIR/alice/psk")\"" "$T/np.yaml" && python3 -c "
 import json;print(1 if json.load(open('$MOCKWG'))['peers']['$APUB']['psk']=='$K2' else '')")"
 
 echo "== --all-idle 30 --dry-run"
