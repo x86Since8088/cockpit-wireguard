@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.4
+
+- Fix (found live): a value of `keys.shared` / `keys.private` was taken for a file path when it started with `/`, but a base64 WireGuard key can start with `/`. `fix-netplan-psk` then failed with `cannot read the psk file /<the key>`, which PRINTED THE SECRET KEY in `install.sh`/`deploy.sh` output and wg-admin's JSON error. A value is now an inline key exactly when it matches `^[A-Za-z0-9+/]{43}=$`; otherwise it is a path, and only an absolute path to an existing regular file is accepted; anything else is an error that never includes the value. One rule (`classify`) is used by `netplan_peer` and the migration. An inline `keys.private` starting with `/` also no longer makes `new-client`/`set-psk` write a path-form `keys.shared`.
+- No secret in output: netplan/psk/set-psk/migration errors name a peer by the first 8 characters of its PUBLIC key at most, never print a key or a path derived from one; `netplan generate` stderr is redacted (keys and paths) before it is reported; an unexpected python exception prints only its class name.
+- Tests: inline keys starting with `/` and `+` (NM, networkd, no renderer): migration `changed:false`, generate unaffected; missing/relative/bad path files give errors without the value; all captured output is grepped for the fixture keys.
+
 ## 1.3.3
 
 - Fix (urgent): `new-client` (1.3.1, `WG_PSK=required`) and `set-psk` (1.3.2) persisted the PSK in netplan as `keys.shared: /etc/wireguard/clients/<name>/psk`, a file PATH. On a tunnel rendered by NetworkManager (`renderer: NetworkManager`, inline `keys.private`) `netplan generate` rejects that ("shared key needs to be base64 encoded when using the NM backend"), so wg0 broke entirely at the next reboot or `netplan apply`.

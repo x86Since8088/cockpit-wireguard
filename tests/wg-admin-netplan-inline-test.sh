@@ -52,6 +52,7 @@ exit 0
 SH
 chmod +x "$T/bin/netplan"
 export MOCKWG="$T/wg.json" PATH="$T/bin:$PATH"
+[[ "$(command -v netplan)" == "$T/bin/netplan" && "$(command -v wg)" == "$T/bin/wg" ]] || { echo "ABORT: netplan/wg mock is not first on PATH"; exit 2; }
 cat > "$T/np.yaml" <<'Y'
 network:
   version: 2
@@ -184,5 +185,55 @@ run verb_new_client carol >/dev/null; out="$(run verb_add_config carol laptop --
 ok "add-config: generate failure -> persisted false, netplan file restored" "$([[ "$(j "$out" .persisted)" == false ]] && cmp -s "$T/np.yaml" "$T/np.pre" && echo 1)"
 ok "add-config: stderr names the failure" "$(grep -q 'netplan generate rejected' "$T/stderr" && echo 1)"
 rm -f "$MOCKNP_FAIL"
+
+echo "== inline keys that START with / or + are keys, not paths (1.3.4)"
+SK="/$(printf 'Ab1+%.0s' {1..10})Zz"; SK="${SK}=";  PK="+$(printf 'Cd2/%.0s' {1..10})Yy="
+[[ "$SK" =~ $KEYRE && "$PK" =~ $KEYRE ]] || { echo "bad fixture keys"; exit 2; }
+SECRETS=("$SK" "$PK")
+ALLOUT="$T/allout"; : > "$ALLOUT"
+slashfix() {  # slashfix RENDERER SHARED-VALUE: tunnel with an inline private key starting with / and one peer with shared=$2
+  { echo "network:"; echo "  version: 2"; echo "  tunnels:"; echo "    wg0:"; echo "      mode: wireguard"
+    [[ -n "$1" ]] && echo "      renderer: $1"
+    echo "      keys:"; echo "        private: \"$SK\""; echo "      peers:"; echo "      - keys:"; echo "          public: PEERPUB1234567890="
+    [[ -n "$2" ]] && echo "          shared: \"$2\""
+    echo "        allowed-ips:"; echo "        - 172.16.0.99/32"; } > "$T/np.yaml"; chmod 600 "$T/np.yaml"
+}
+for rend in NetworkManager networkd ""; do
+  slashfix "$rend" "$PK"; cp "$T/np.yaml" "$T/np.before"
+  out="$(run verb_fix_netplan_psk 2>&1)"; echo "$out$(<"$T/stderr")" >> "$ALLOUT"
+  ok "[$rend] inline shared starting with + : migration changed:false, file untouched" "$([[ "$(j "$out" .changed)" == false ]] && cmp -s "$T/np.yaml" "$T/np.before" && echo 1)"
+  slashfix "$rend" "$SK"; cp "$T/np.yaml" "$T/np.before"
+  out="$(run verb_fix_netplan_psk 2>&1)"; echo "$out$(<"$T/stderr")" >> "$ALLOUT"
+  ok "[$rend] inline shared starting with / : migration changed:false (was read as a path), file untouched" "$([[ "$(j "$out" .changed)" == false ]] && cmp -s "$T/np.yaml" "$T/np.before" && echo 1)"
+  # generate: inline private key starting with / is NOT a path -> shared stays inline even on networkd
+  reset_clients; slashfix "$rend" ""
+  out="$(run verb_new_client alice 2>&1)"; echo "$out$(<"$T/stderr")" >> "$ALLOUT"
+  out="$(run verb_add_config alice laptop --routes tunnel 2>&1)"; echo "$out$(<"$T/stderr")" >> "$ALLOUT"
+  APUB="$(<"$CLIENTS_DIR/alice/publickey")"; K="$(<"$CLIENTS_DIR/alice/psk")"
+  ok "[$rend] inline /-private: new-client persists shared as the INLINE key (not the psk path)" "$([[ "$(shared_of "$APUB")" == "$K" ]] && echo 1)"
+done
+
+echo "== missing path file: error without the value, nothing printed"
+slashfix NetworkManager "/nonexistent/$PK-dir/psk"; cp "$T/np.yaml" "$T/np.before"
+out="$(run verb_fix_netplan_psk 2>&1)"; rc=$?; echo "$out$(<"$T/stderr")" >> "$ALLOUT"
+ok "migration of a missing path file fails, netplan untouched" "$([[ $rc != 0 ]] && cmp -s "$T/np.yaml" "$T/np.before" && echo 1)"
+ok "error does not contain the path value" "$([[ "$out$(<"$T/stderr")" != *nonexistent* ]] && echo 1)"
+slashfix NetworkManager "relative/psk"; out="$(run verb_fix_netplan_psk 2>&1)"; rc=$?; echo "$out$(<"$T/stderr")" >> "$ALLOUT"
+ok "non-absolute junk value is an error naming no value" "$([[ $rc != 0 && "$out" != *relative* ]] && echo 1)"
+slashfix NetworkManager "$T/badpsk-file"; echo 'not-a-key' > "$T/badpsk-file"
+out="$(run verb_fix_netplan_psk 2>&1)"; rc=$?; echo "$out$(<"$T/stderr")" >> "$ALLOUT"
+ok "path to a bad key file fails without the path or content" "$([[ $rc != 0 && "$out" != *badpsk-file* && "$out" != *not-a-key* ]] && echo 1)"
+# netplan generate rejection echoing a secret must be redacted
+cat > "$T/bin/netplan" <<'SH'
+#!/bin/bash
+echo "bad shared key $LEAKKEY in /etc/wireguard/clients/x/psk" >&2; exit 1
+SH
+export LEAKKEY="$SK"; reset_clients; slashfix NetworkManager ""
+run verb_new_client dave >/dev/null 2>&1; out="$(run verb_add_config dave laptop --routes tunnel 2>&1)"; echo "$out$(<"$T/stderr")" >> "$ALLOUT"
+ok "generate rejection echoing a key is redacted in stderr" "$(grep -q 'netplan generate rejected' "$T/stderr" && ! grep -qF "$SK" "$T/stderr" && ! grep -q '/etc/wireguard' "$T/stderr" && echo 1)"
+ok "the psk key of dave never appears in any output" "$(! grep -qF "$(<"$CLIENTS_DIR/dave/psk")" "$ALLOUT" && echo 1)"
+unset LEAKKEY
+leak=0; for sec in "${SECRETS[@]}"; do grep -qF "$sec" "$ALLOUT" && leak=1; done
+ok "no fixture key value appears in any captured test output" "$([[ $leak == 0 ]] && echo 1)"
 echo "== $pass passed, $fail failed"
 [[ $fail -eq 0 ]]

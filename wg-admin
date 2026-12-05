@@ -555,12 +555,46 @@ def tunnel_is_nm(data, tun):
     return str(r).lower() == 'networkmanager'
 
 
+def pub8(pk):
+    """Peers are named by the first 8 characters of the PUBLIC key at most, never by any secret."""
+    return str(pk)[:8] if isinstance(pk, str) else '?'
+
+
+def is_inline_key(v):
+    return isinstance(v, str) and KEY_RE.match(v) is not None
+
+
+def classify(v):
+    """THE rule for keys.shared / keys.private: a value is an inline key exactly when it matches
+    ^[A-Za-z0-9+/]{43}=$ (a base64 key may start with '/', so a leading '/' proves nothing).
+    Otherwise it is a path, and only an absolute one. Returns 'inline', 'path' or None (neither).
+    Never put the value in a message."""
+    if is_inline_key(v):
+        return 'inline'
+    if isinstance(v, str) and v.startswith('/') and not re.search(r'[\x00-\x1f]', v):
+        return 'path'
+    return None
+
+
+def read_key_file(p, who):
+    """Read a key from an absolute path to an existing regular file. Errors never include the value or the path."""
+    if classify(p) != 'path' or not os.path.isfile(p):
+        sys.exit('%s: keys.shared is neither an inline key nor an absolute path to an existing file' % who)
+    try:
+        with open(p) as fh:
+            key = fh.read().strip()
+    except OSError as e:
+        sys.exit('%s: cannot read the psk file (%s)' % (who, e.strerror))
+    if not KEY_RE.match(key):
+        sys.exit('%s: psk file does not hold a 44-character base64 key' % who)
+    return key
+
+
 def private_is_path(tun):
-    k = (tun.get('keys') or {}).get('private')
-    return isinstance(k, str) and k.startswith('/')
+    return classify((tun.get('keys') or {}).get('private')) == 'path'
 
 
-def shared_value(data, tun, pskpath):
+def shared_value(data, tun, pskpath, who):
     """keys.shared in the SAME form the tunnel uses for keys.private.
 
     NetworkManager needs inline base64 ("shared key needs to be base64 encoded when
@@ -569,13 +603,25 @@ def shared_value(data, tun, pskpath):
     not NetworkManager. Unsure (no private key, inline private key) -> inline, which both
     renderers accept. The key is validated before it is written; it is never printed.
     """
-    with open(pskpath) as fh:
-        key = fh.read().strip()
-    if not KEY_RE.match(key):
-        sys.exit('psk file does not hold a 44-character base64 key: ' + pskpath)
+    key = read_key_file(pskpath, who)
     if private_is_path(tun) and not tunnel_is_nm(data, tun):
         return pskpath
     return key
+
+
+def redact(msg):
+    """Strip anything key-like or path-like from a message taken from another program."""
+    msg = re.sub(r'[A-Za-z0-9+/]{43}=', '<key>', msg)
+    return re.sub(r'/[^\s:"\']*', '<path>', msg)
+
+
+def _hook(et, ev, tb):
+    # an uncaught exception text (yaml errors quote the offending line) could hold a key: name the class only
+    sys.stderr.write('wg-admin netplan: internal error (%s)\n' % et.__name__)
+    sys.exit(1)
+
+
+sys.excepthook = _hook
 
 
 with open(path) as fh:
@@ -589,7 +635,7 @@ found = next((p for p in peers
               and (p.get('keys') or {}).get('public') == pub), None)
 
 changed = False
-sharedv = shared_value(data, tun, pskfile) if (pskfile and action in ('add', 'set-psk')) else ''
+sharedv = shared_value(data, tun, pskfile, 'peer ' + pub8(pub)) if (pskfile and action in ('add', 'set-psk')) else ''
 if action == 'add':
     if found is None:
         keys = {'public': pub}
@@ -606,7 +652,7 @@ if action == 'add':
             changed = True
 elif action == 'set-psk':
     if found is None:
-        sys.exit('no peer with that public key in ' + path)
+        sys.exit('no peer with public key %s... in the netplan file' % pub8(pub))
     if not pskfile:
         sys.exit('set-psk needs a psk file path')
     if found['keys'].get('shared') != sharedv:
@@ -617,16 +663,11 @@ elif action == 'inline-psk':
     if tunnel_is_nm(data, tun):
         for p in peers:
             sh = (p.get('keys') or {}).get('shared') if isinstance(p, dict) else None
-            if isinstance(sh, str) and sh.startswith('/'):
-                try:
-                    with open(sh) as fh:
-                        key = fh.read().strip()
-                except OSError as e:
-                    sys.exit('cannot read the psk file %s: %s' % (sh, e.strerror))
-                if not KEY_RE.match(key):
-                    sys.exit('psk file does not hold a 44-character base64 key: ' + sh)
-                p['keys']['shared'] = key
-                changed = True
+            if sh is None or classify(sh) == 'inline':
+                continue
+            who = 'peer ' + pub8((p.get('keys') or {}).get('public'))
+            p['keys']['shared'] = read_key_file(sh, who)
+            changed = True
 elif action == 'remove':
     if found is not None:
         peers.remove(found)
@@ -685,7 +726,7 @@ if changed:
             rt = atomic_write(path, lambda fh: fh.write(orig_bytes))
             os.replace(rt, path)
             msg = (r.stdout or '').strip().splitlines()
-            sys.exit('netplan generate rejected the change (previous file restored): ' + (msg[-1] if msg else 'exit %d' % r.returncode))
+            sys.exit('netplan generate rejected the change (previous file restored): ' + (redact(msg[-1]) if msg else 'exit %d' % r.returncode))
 
 print('changed' if changed else 'unchanged')
 PY
