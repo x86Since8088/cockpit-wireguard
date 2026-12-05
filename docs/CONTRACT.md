@@ -32,16 +32,18 @@ Four more failure modes the generator handles automatically:
 - **MTU too large**: handshake succeeds, ping succeeds, TCP hangs on the first
   large frame. Default `1420`.
 
-## Destination catalogue (this host, EDT1)
+## Destination catalogue (this host)
+
+The CIDRs below are documentation examples. `tunnel` is `WG_TUNNEL_CIDR`; each other network appears only when its `WG_NET_*` key is set in `.env` (see `.envdefault`), and is absent otherwise.
 
 | id | CIDR | description |
 |---|---|---|
-| `tunnel` | 172.16.0.0/24 | the WireGuard tunnel itself; always included except in `full` |
-| `lan` | 192.168.2.0/24 | the physical LAN behind bridge0 |
-| `static-edt` | 172.15.4.0/24 | podman static network (br-static-edt) |
-| `lab` | 172.16.4.0/24 | lab network, static addressing, services via edy-proxy-go |
-| `edy-lab` | 172.20.10.0/24 | libvirt edy-lab VM network; **hosts the headscale control plane** at 172.20.10.1:8085 |
-| `elt-static` | 172.16.2.0/25 | reached through the ELT peer, not this host |
+| `tunnel` | 10.8.0.0/24 | the WireGuard tunnel itself; always included except in `full` |
+| `lan` | 192.0.2.0/24 | the physical LAN behind bridge0 |
+| `static-edt` | 198.51.100.0/24 | podman static network (br-static-edt) |
+| `lab` | 203.0.113.0/24 | lab network, static addressing, services via edy-proxy-go |
+| `edy-lab` | 198.18.0.0/24 | libvirt edy-lab VM network; **hosts the headscale control plane** at 198.18.0.1:8085 |
+| `elt-static` | 198.19.0.0/25 | reached through the ELT peer, not this host |
 | `full` | 0.0.0.0/0 | default route through the tunnel |
 
 ## Presets
@@ -53,7 +55,7 @@ Four more failure modes the generator handles automatically:
 
 A client may hold MULTIPLE named configs. `lab` and `lan` are deliberately
 separate profiles so one client can carry both and pick per session, which is
-what "access 192.168.2.0/24 via a second config" means.
+what "access 192.0.2.0/24 via a second config" means.
 
 ## Verbs
 
@@ -119,7 +121,7 @@ RECO = {
   id: "needs-nat",
   when: { field: "routes", contains_any: ["lan","full"] },   # declarative, no JS eval
   level: "warn" | "info",
-  text: "Routing to the LAN needs masquerade for 172.16.0.0/24 → bridge0. It is <state>.",
+  text: "Routing to the LAN needs masquerade for 10.8.0.0/24 → bridge0. It is <state>.",
   check: "routing-status:lan"    # live check the UI runs to fill <state>
 }
 ```

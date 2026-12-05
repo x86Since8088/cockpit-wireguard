@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.3.0
+
+First-run fixes so the plugin installs and looks right on a fresh host for someone other than its author.
+
+- Fix: the Clients list showed "reply not JSON" when `wg-admin` ran under Cockpit's pty, because `jq` coloured its output. Every `jq` call in `wg-admin`, `wg-admin-package` and `wg-policy` now goes through `jq -M`.
+- Fix: the IPAM card header rendered `[object Object]` (`ipam-status` returns `pool` as an object). It now shows `CIDR (first - last)`.
+- `deploy.sh` checks for `jq`, `wireguard-tools` (`wg`) and `iptables` before copying anything and names the missing package with the install command. The README install section lists the prerequisites and the exact commands.
+- The author's LAN is no longer hard-coded. The wg-easy card, the Routing & NAT card, the Services card, the route catalogue, the IPAM scan list and the seeded routing policy are driven by optional `.env` keys that are empty by default (`WG_EASY_CONTAINER`, `WG_EASY_UI`, `WG_EASY_LAN_IP`, `WG_ROUTED_SUBNETS`, `WG_EXTRA_UNITS`, `WG_NM_CONNECTION`, `WG_NET_LAN`, `WG_NET_STATIC`, `WG_NET_LAB`, `WG_NET_EDY_LAB`, `WG_NET_ELT`). An unset card says "not configured". Existing deployed `.env` files keep working: new keys are optional, but a host that relied on the old built-in lan/lab/static networks must now set the `WG_NET_*` keys.
+- `.envdefault` and the seeded routing policy default to a generic tunnel pool (`10.8.0.0/24`) and no destinations. Existing `.env` and policy files are never overwritten.
+- Windows client files renamed `edt1-*` to `wg-*` (`wg-full.conf`, `wg-split.conf`, install dir `wg-client`) and use documentation addresses; docs and helper text no longer name the author's hosts.
+- README: the plugin is not read-only (it adds and removes peers and clients); fixed the description, the stale `payload-1.1.0` path, and the version drift (VERSION, README and CHANGELOG now agree).
+
 ## 1.2.1
 
 - Fix: the wg-trash-purge.service.in header comment contained a literal placeholder token, which install.sh's unrendered-placeholder check rejected, aborting the install after the payload was linked.

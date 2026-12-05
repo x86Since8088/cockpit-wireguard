@@ -35,6 +35,12 @@
 
 set -Eeuo pipefail
 
+# jq colours its output when stdout is a terminal. Cockpit runs every helper
+# under a pty (see wireguard.js, COCKPIT 360 BRIDGE FD LEAK), so an unwrapped jq
+# emits ANSI escapes and the page reports "reply not JSON". Every jq call in this
+# file therefore goes through -M (monochrome).
+jq() { command jq -M "$@"; }
+
 TAG_DEFAULT="cockpit-wg"
 
 die() { printf 'wg-policy: %s\n' "$*" >&2; exit 1; }

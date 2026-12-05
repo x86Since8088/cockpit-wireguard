@@ -76,17 +76,26 @@
     var FAST_MS    = 5000;       /* live poll interval                         */
     var SLOW_EVERY = 5;          /* refresh slow-moving data every N ticks     */
 
-    var EASY_CONTAINER = "wg-easy";
-    var EASY_UI        = "http://192.168.2.250:51821";
-    var NM_CONNECTION  = "con-wg0";
+    /*
+     * Site settings. NOTHING about the host's LAN is assumed here: the optional
+     * values (wg-easy container, its UI, routed subnets, extra units, NM
+     * connection) come from the deployed .env and are EMPTY unless the operator
+     * set them. The probe below reads them (section "cfg"); the cards that need
+     * a value say "not configured" while it is empty.
+     *
+     * CFG_SH defines a shell function cfg KEY that prints KEY's value from the
+     * .env named by /etc/cockpit-wireguard/install.conf (both world-readable).
+     * Values reach the shell only as "$c"-style quoted expansions, never eval.
+     */
+    var CFG_SH = "E=$(sed -n 's/^ENV_FILE=//p' /etc/cockpit-wireguard/install.conf 2>/dev/null | head -n1); " +
+                 "cfg() { [ -r \"$E\" ] && sed -n \"s/^$1=//p\" \"$E\" | head -n1 | sed 's/^\"\\(.*\\)\"$/\\1/'; true; }; ";
 
-    var UNITS = [
-        "wg-quick@wg0.service",
-        "NetworkManager.service",
-        "wg-easy.service",
-        "wg-lan-network.service",
-        "wg-lan-nat.service"
-    ];
+    var CFG_KEYS = ["WG_INTERFACE", "WG_EASY_CONTAINER", "WG_EASY_UI", "WG_EASY_LAN_IP",
+                    "WG_ROUTED_SUBNETS", "WG_EXTRA_UNITS", "WG_NM_CONNECTION"];
+
+    var EASY_CONTAINER = "";      /* filled from the "cfg" section */
+    var EASY_UI        = "";
+    var NM_CONNECTION  = "";
 
     /*
      * Capture the dump, propagate wg's exit status (a bare pipeline would
@@ -109,18 +118,24 @@
         "printf '@@POSTROUTING@@\\n'; iptables -t nat -S POSTROUTING 2>&1 || printf '@@ERROR@@\\n'"
     ].join("\n");
 
+    /* The container name is read from .env at probe time; empty = not configured. */
+    var EASY_PRE = CFG_SH + "c=$(cfg WG_EASY_CONTAINER); [ -n \"$c\" ] || exit 0; ";
+
     var CMD = {
         privilege: "id -u",
+        cfg:       CFG_SH + CFG_KEYS.map(function (k) { return "printf '" + k + "=%s\\n' \"$(cfg " + k + ")\""; }).join("; "),
         hostDump:  "o=$(wg show all dump" + DUMP_TAIL,
         hostList:  "wg show interfaces",
         hostAddr:  "ip -j addr show",
-        easyDump:  "o=$(podman exec " + EASY_CONTAINER + " wg show all dump" + DUMP_TAIL,
-        easyAddr:  "podman exec " + EASY_CONTAINER + " ip -j addr show",
-        easyPs:    "podman ps --all --no-trunc --filter 'name=^" + EASY_CONTAINER + "$' " +
+        easyDump:  EASY_PRE + "o=$(podman exec \"$c\" wg show all dump" + DUMP_TAIL,
+        easyAddr:  EASY_PRE + "podman exec \"$c\" ip -j addr show",
+        easyPs:    EASY_PRE + "podman ps --all --no-trunc --filter \"name=^$c\\$\" " +
                    "--format '{{.Names}}\\t{{.Image}}\\t{{.State}}\\t{{.Status}}\\t{{.RunningFor}}'",
-        units:     "systemctl show --property=Id --property=Description --property=LoadState " +
+        units:     CFG_SH + "i=$(cfg WG_INTERFACE); i=${i:-wg0}; " +
+                   "x=$(cfg WG_EXTRA_UNITS | tr -cd 'A-Za-z0-9@._,-' | tr ',' ' '); " +
+                   "systemctl show --property=Id --property=Description --property=LoadState " +
                    "--property=ActiveState --property=SubState --property=UnitFileState " +
-                   UNITS.join(" "),
+                   "\"wg-quick@$i.service\" NetworkManager.service $x",
         nm:        "nmcli -t -f NAME,UUID,TYPE,DEVICE,STATE connection show",
         nat:       NAT_CMD
     };
@@ -385,15 +400,17 @@
     var RE_CIDR    = "^[0-9a-fA-F.:]+/[0-9]{1,3}$";
     var RE_ENDPOINT = "^\\[?[A-Za-z0-9.:_-]+\\]?:[0-9]{1,5}$";
 
-    var PERSIST_NOTE = "Runtime change (wg set): it takes effect immediately but lives in the " +
-        "kernel only. wg0 on this host is brought up by NetworkManager (connection " +
-        NM_CONNECTION + ", generated from netplan), so make the same change there for it " +
-        "to survive a reconnect or reboot.";
+    function persistNote() {
+        return "Runtime change (wg set): it takes effect immediately but lives in the " +
+            "kernel only. Make the same change in whatever brings the interface up" +
+            (NM_CONNECTION ? " (NetworkManager connection " + NM_CONNECTION + ")" : "") +
+            " — wg-quick, NetworkManager or netplan — for it to survive a reconnect or reboot.";
+    }
 
     function peerAddSchema(ifaceName) {
         return {
             title: "Add peer to " + ifaceName,
-            intro: PERSIST_NOTE,
+            intro: persistNote(),
             fields: [
                 { id: "pubkey", label: "Public key", type: "text", required: true, span2: true,
                   placeholder: "base64, 44 characters ending in =",
@@ -426,7 +443,7 @@
     function listenPortSchema(iface) {
         return {
             title: "Set listen port on " + iface.name,
-            intro: PERSIST_NOTE,
+            intro: persistNote(),
             fields: [
                 { id: "port", label: "Listen port (UDP)", type: "int", required: true,
                   min: 1, max: 65535, value: iface.listenPort || "",
@@ -451,7 +468,7 @@
     function peerRemoveSchema(ifaceName, publicKey) {
         return {
             title: "Remove peer from " + ifaceName,
-            intro: "The peer's tunnel stops working immediately. " + TRASH_NOTE + " " + PERSIST_NOTE,
+            intro: "The peer's tunnel stops working immediately. " + TRASH_NOTE + " " + persistNote(),
             fields: [],
             danger: true,
             submitLabel: "Remove peer",
@@ -577,7 +594,7 @@
         ];
         return {
             title: "Remove " + keys.length + " peer" + (keys.length === 1 ? "" : "s") + " from " + iface,
-            intro: "These peers' tunnels stop working immediately. " + TRASH_NOTE + " " + PERSIST_NOTE,
+            intro: "These peers' tunnels stop working immediately. " + TRASH_NOTE + " " + persistNote(),
             extra: extra,
             fields: fields,
             danger: true,
@@ -954,9 +971,39 @@
         return { name: f[0], image: f[1], state: f[2], status: f[3], runningFor: f[4] };
     }
 
-    /* Rules touching a WireGuard interface or one of the routed subnets. */
+    /* The deployed .env, as read by the "cfg" probe section. */
+    var siteCfg = { loaded: false, WG_INTERFACE: "" };
+
+    function applyCfg(sec) {
+        var c = { loaded: true };
+        CFG_KEYS.forEach(function (k) { c[k] = ""; });
+        if (sec && sec.ok) {
+            String(sec.data || "").replace(/\r/g, "").split("\n").forEach(function (line) {
+                var i = line.indexOf("=");
+                if (i > 0 && CFG_KEYS.indexOf(line.slice(0, i)) >= 0)
+                    c[line.slice(0, i)] = line.slice(i + 1).trim();
+            });
+        }
+        siteCfg = c;
+        EASY_CONTAINER = c.WG_EASY_CONTAINER;
+        /* Only ever link to a real http(s) URL; anything else is ignored. */
+        EASY_UI = /^https?:\/\/[^\s"'<>]+$/.test(c.WG_EASY_UI) ? c.WG_EASY_UI : "";
+        NM_CONNECTION = c.WG_NM_CONNECTION;
+    }
+
+    function routedItems() {
+        return String(siteCfg.WG_ROUTED_SUBNETS || "").split(",")
+            .map(function (x) { return x.trim(); }).filter(Boolean);
+    }
+
+    /* Rules naming the tunnel interface or one of the configured routed subnets. */
     function isWgRule(rule) {
-        return /wg0|wg-shim|172\.16\.|172\.15\.4\.|10\.8\.0\./.test(rule);
+        var wgif = siteCfg.WG_INTERFACE || "wg0";
+        var tokens = [wgif].concat(routedItems());
+        var words = String(rule).split(/\s+/);
+        return tokens.some(function (t) {
+            return words.indexOf(t) >= 0 || (t.indexOf("/") < 0 ? false : rule.indexOf(t) >= 0);
+        });
     }
 
     /* ------------------------------------------------------------------ *
@@ -989,6 +1036,7 @@
 
     var FAST_SECTIONS = [
         ["privilege", CMD.privilege],
+        ["cfg",       CMD.cfg],
         ["hostDump",  CMD.hostDump],
         ["hostList",  CMD.hostList],
         ["hostAddr",  CMD.hostAddr],
@@ -1006,6 +1054,7 @@
     function collectFast(gen) {
         return probeSections(FAST_SECTIONS).then(function (r) {
             if (gen !== pollGen) return;      /* superseded by a newer poll */
+            applyCfg(r.cfg);
             var priv = r.privilege, dump = r.hostDump, list = r.hostList, addr = r.hostAddr,
                 eDump = r.easyDump, ps = r.easyPs;
 
@@ -1131,7 +1180,7 @@
         if (state.host.denied)
             denied.push("peer list, public keys, handshakes and transfer counters " +
                         "for host tunnels (wg show — the kernel restricts this to root)");
-        if (state.easy.denied)
+        if (state.easy.denied && EASY_CONTAINER)
             denied.push("the rootful Podman container " + EASY_CONTAINER +
                         " (podman ps / podman exec must run as root to see it)");
         if (state.nat && (state.nat.forward.error || state.nat.postrouting.error))
@@ -1418,7 +1467,7 @@
                      "aria-label": "Filter peers by public key, endpoint or allowed IP",
                      "data-wg-focus": "filter:" + iface.name,
                      title: "Case-insensitive substring of the public key, the endpoint or an allowed IP, " +
-                            "e.g. 172.16.0.1 or 203.0.113." } });
+                            "e.g. 10.8.0.1 or 203.0.113." } });
         txt.value = flt.text;
         txt.addEventListener("input", function () {
             flt.text = txt.value; saveFlt(iface.name); renderHost();
@@ -1608,15 +1657,23 @@
         var box = $("wg-easy-body");
         clear(box);
 
+        if (!siteCfg.loaded) return;
+        if (!EASY_CONTAINER) {
+            box.appendChild(el("div", { cls: "wg-empty",
+                text: "Not configured. Set WG_EASY_CONTAINER (and optionally WG_EASY_UI, " +
+                      "WG_EASY_LAN_IP) in this plugin's .env to monitor a wg-easy container." }));
+            return;
+        }
+
         var ps = state.easy.ps;
 
         var head = el("div", { cls: "wg-card-head" },
             el("span", { cls: "name", text: EASY_CONTAINER }),
             ps ? pill(ps.state || "unknown", ps.state === "running" ? "ok" : "bad")
                : pill("not readable", "warn"),
-            el("a", { attrs: { href: EASY_UI, target: "_blank", rel: "noopener noreferrer" },
+            EASY_UI ? el("a", { attrs: { href: EASY_UI, target: "_blank", rel: "noopener noreferrer" },
                       text: "Open wg-easy admin UI ↗",
-                      title: "Opens " + EASY_UI + " in a new tab" }));
+                      title: "Opens " + EASY_UI + " in a new tab" }) : null);
 
         var dl = el("dl", { cls: "wg-dl" });
         function row(term, value, mono) {
@@ -1633,11 +1690,13 @@
         }
         var eth = state.easy.addrs["eth0"];
         row("Container LAN address",
-            (eth && eth.addrs.length) ? eth.addrs.join(", ") : "192.168.2.250 (configured)", true);
-        row("Admin UI", el("a", { attrs: { href: EASY_UI, target: "_blank",
-                                           rel: "noopener noreferrer" },
-                                  cls: "mono", text: EASY_UI }));
-        row("Runtime", "rootful Podman · macvlan, own LAN IP, no published host ports");
+            (eth && eth.addrs.length) ? eth.addrs.join(", ")
+                : (siteCfg.WG_EASY_LAN_IP ? siteCfg.WG_EASY_LAN_IP + " (configured)" : "—"), true);
+        if (EASY_UI)
+            row("Admin UI", el("a", { attrs: { href: EASY_UI, target: "_blank",
+                                               rel: "noopener noreferrer" },
+                                      cls: "mono", text: EASY_UI }));
+        row("Runtime", "rootful Podman container");
 
         var body = el("div", { cls: "wg-card-body" }, dl);
         if (!ps) {
@@ -1673,23 +1732,25 @@
         var box = $("wg-nat-body");
         clear(box);
 
-        var unit = state.units.filter(function (u) { return u.Id === "wg-lan-nat.service"; })[0];
+        if (!siteCfg.loaded) return;
 
         var head = el("div", { cls: "wg-card-head" },
-            el("span", { cls: "name", text: "wg-lan-nat.service" }),
-            unit ? pill(unit.ActiveState + " (" + unit.SubState + ")",
-                        unit.ActiveState === "active" ? "ok" : "bad") : null);
+            el("span", { cls: "name", text: "IPv4 forwarding" }));
         if (state.nat && state.nat.ipForward !== null)
             head.appendChild(pill("ip_forward=" + state.nat.ipForward,
                                   state.nat.ipForward === "1" ? "ok" : "bad"));
 
         var body = el("div", { cls: "wg-card-body" });
         body.appendChild(el("p", { cls: "wg-hint",
-            text: "These rules let wg0 peers reach the LAN (192.168.2.0/24), the wg-easy " +
-                  "container and the 172.15.4.0/24 static-edt network. Only rules naming a " +
-                  "WireGuard interface or one of those subnets are listed." }));
+            text: routedItems().length
+                ? "Only rules naming the WireGuard interface or one of the configured " +
+                  "routed subnets (" + routedItems().join(", ") + ") are listed."
+                : "Not configured. Set WG_ROUTED_SUBNETS in this plugin's .env (comma-separated " +
+                  "CIDRs or interface names) to list the forwarding and NAT rules for them." }));
 
-        if (!state.nat) {
+        if (!routedItems().length) {
+            /* nothing to filter by: show only the sysctl state, not the whole firewall */
+        } else if (!state.nat) {
             body.appendChild(el("div", { cls: "wg-empty", text: "Firewall rules not read yet." }));
         } else {
             [["FORWARD (filter table)", state.nat.forward],
@@ -1744,13 +1805,13 @@
                  * being dead is correct, not a fault. Say so rather than
                  * painting it red.
                  */
-                if (u.Id === "wg-quick@wg0.service" && u.ActiveState !== "active")
+                if (/^wg-quick@/.test(u.Id) && u.ActiveState !== "active")
                     descCell.appendChild(el("div", { cls: "wg-hint",
-                        text: "Not used here — wg0 is brought up by NetworkManager " +
-                              "(connection " + NM_CONNECTION + ", generated from netplan)." }));
+                        text: "Not running — fine if this tunnel is brought up by NetworkManager, " +
+                              "netplan or systemd-networkd instead." }));
                 tr.appendChild(descCell);
 
-                var neutral = (u.Id === "wg-quick@wg0.service");
+                var neutral = /^wg-quick@/.test(u.Id);
                 var good = (u.ActiveState === "active");
                 tr.appendChild(el("td", { cls: "nowrap" },
                     pill(u.ActiveState || "?", good ? "ok" : (neutral ? "" : "bad"))));
@@ -1764,7 +1825,7 @@
         }
 
         var wgConns = state.nm.filter(function (c) {
-            return c.type === "wireguard" || c.name === NM_CONNECTION ||
+            return c.type === "wireguard" || (NM_CONNECTION && c.name === NM_CONNECTION) ||
                    /^wg/.test(c.device || "");
         });
         if (!wgConns.length) return;

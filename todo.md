@@ -1,0 +1,14 @@
+# cockpit-wireguard todo
+
+Open work. Update in the same PR as the change.
+
+## Open
+
+- `wg-admin` still hard-reserves tunnel octet `.11` (`RESERVED_OCTETS=(1 11)`, the author's laptop peer). Make it a `WG_RESERVED_OCTETS` setting or drop it.
+- `wg-admin` routing persistence writes a drop-in for a unit named `wg-lan-nat.service` (the author's NAT unit). On a host without it the drop-in has nothing to extend; make the unit name a `.env` key (`WG_NAT_UNIT`) and skip the drop-in when empty.
+- The Windows client scripts (`windows-client/`, `deploy.ps1`) were renamed and genericized in 1.3.0 but not re-tested on Windows.
+- Test the `cfg` probe section in `wireguard.js` against a deployed `.env` that has quoted values.
+
+## Done
+
+- 1.3.0: first-run fixes (jq colour under a pty, IPAM `[object Object]`, prerequisite check, configurable networks, README accuracy, version drift).
