@@ -262,7 +262,8 @@ const CATALOGUE = {
 };
 
 const IPAM_STATUS = {
-    pool: "172.16.0.0/24",
+    /* the real wg-admin ipam-status shape: pool is an OBJECT */
+    pool: { net: "tunnel", cidr: "172.16.0.0/24", first: "172.16.0.2", last: "172.16.0.254", size: 253 },
     reserved: [
         { ip: "172.16.0.10", name: "printer", mac: "aa:bb:cc:dd:ee:ff", pubkey: "",
           created: "2026-08-01T10:00:00Z", last_seen: "2026-08-30T09:00:00Z" },
@@ -622,6 +623,9 @@ async function main() {
     ok(ths.indexOf("IP") >= 0 && ths.indexOf("Name") >= 0 &&
        ths.indexOf("MAC / WG key") >= 0 && ths.indexOf("Last seen") >= 0,
        "reservation table columns are IP, Name, “MAC / WG key” (exact), Last seen");
+    ok(textOf(ipamCard).indexOf("[object Object]") < 0 &&
+       textOf(ipamCard).indexOf("172.16.0.0/24 (172.16.0.2 – 172.16.0.254)") >= 0,
+       "the IPAM header renders the pool object as text, never [object Object]");
     ok(textOf(ipamCard).indexOf("aa:bb:cc:dd:ee:ff") >= 0,
        "an L2 reservation shows its MAC in the identity column");
     ok(textOf(ipamCard).indexOf("LaptopPubkey") >= 0,

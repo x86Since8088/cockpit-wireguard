@@ -1,4 +1,4 @@
-# WireGuard client setup on EDT1
+# WireGuard client setup
 
 > "WireGuard client setup rarely results in anything other than lost communication."
 
@@ -13,7 +13,7 @@ Cockpit panel exists so you never have to think about it again.
 CLIENT config                          SERVER config
 [Peer]                                 [Peer]
   PublicKey = <server>                   PublicKey = <client>
-  AllowedIPs = 192.168.2.0/24  <-- (A)   AllowedIPs = 172.16.0.7/32  <-- (B)
+  AllowedIPs = 192.0.2.0/24  <-- (A)   AllowedIPs = 10.8.0.7/32  <-- (B)
 ```
 
 - **(A) on the client is a routing table.** "Send traffic for these destinations
@@ -23,7 +23,7 @@ CLIENT config                          SERVER config
   for these addresses go back to it." This must be the client's own address.
 
 Put your destination list in (B) — the intuitive-looking mistake — and you have told
-the server to route 192.168.2.0/24 *toward the client*. The handshake still
+the server to route 192.0.2.0/24 *toward the client*. The handshake still
 succeeds, `wg show` still looks healthy, and nothing works. Add a second client the
 same way and they silently fight over the range: WireGuard picks the most recent
 match, so one client works and the other dies at random.
@@ -46,32 +46,34 @@ you nothing about routing.
 ## Why two configs instead of one
 
 One client profile cannot be "sometimes routed, sometimes not" — the routes are
-baked into the file. So EDT1 issues **named configs per client**:
+baked into the file. So this host issues **named configs per client**:
 
-- **`lab`** → tunnel + `172.16.4.0/24` (lab) + `172.15.4.0/24` (static-edt).
+- **`lab`** → tunnel + `203.0.113.0/24` (lab) + `198.51.100.0/24` (static-edt).
   Reaches the lab and container networks. Leaves your local LAN alone.
-- **`lan`** → tunnel + `192.168.2.0/24`. Reaches the physical LAN behind EDT1.
+- **`lan`** → tunnel + `192.0.2.0/24`. Reaches the physical LAN behind this host.
 
 Keeping them separate is deliberate, and not only for tidiness: if you are sitting
-on a home network that is *also* `192.168.2.0/24`, the `lan` profile will capture
+on a home network that is *also* `192.0.2.0/24`, the `lan` profile will capture
 your own subnet and cut you off from your local router and printer. Load `lab` in
 that situation and `lan` only when you are on a different network. Both files can
 live in the client at once — WireGuard clients on every platform let you pick which
 tunnel to activate.
 
 A `full` profile (`0.0.0.0/0`) is offered but routes *everything*, including your
-default route and DNS, through EDT1. Use it for untrusted Wi-Fi, not day to day.
+default route and DNS, through this host. Use it for untrusted Wi-Fi, not day to day.
 
 ## Destination catalogue
 
+The CIDRs below are documentation examples. `tunnel` is `WG_TUNNEL_CIDR`; each other network appears only when its `WG_NET_*` key is set in `.env` (see `.envdefault`), and is absent otherwise.
+
 | id | CIDR | what it is |
 |---|---|---|
-| `tunnel` | 172.16.0.0/24 | the tunnel itself; always present except in `full` |
-| `lan` | 192.168.2.0/24 | physical LAN behind bridge0 |
-| `static-edt` | 172.15.4.0/24 | podman static network (br-static-edt) |
-| `lab` | 172.16.4.0/24 | lab network, static addressing, services via edy-proxy-go |
-| `edy-lab` | 172.20.10.0/24 | libvirt VM network; headscale's login server lives here |
-| `elt-static` | 172.16.2.0/25 | lives behind the ELT peer, not this host |
+| `tunnel` | 10.8.0.0/24 | the tunnel itself; always present except in `full` |
+| `lan` | 192.0.2.0/24 | physical LAN behind bridge0 |
+| `static-edt` | 198.51.100.0/24 | podman static network (br-static-edt) |
+| `lab` | 203.0.113.0/24 | lab network, static addressing, services via edy-proxy-go |
+| `edy-lab` | 198.18.0.0/24 | libvirt VM network; headscale's login server lives here |
+| `elt-static` | 198.19.0.0/25 | lives behind the ELT peer, not this host |
 | `full` | 0.0.0.0/0 | default route through the tunnel |
 
 ## Checking a client that "connected but does nothing"
@@ -80,7 +82,7 @@ Ask in this order — each step assumes the previous passed:
 
 1. `wg show` on the client: is there a **recent handshake**? No → endpoint, port
    forward, or firewall. The rest of this list is irrelevant until this passes.
-2. Ping the server's tunnel address (`172.16.0.1`). Fails → `AllowedIPs` on the
+2. Ping the server's tunnel address (`10.8.0.1`). Fails → `AllowedIPs` on the
    client does not include the tunnel subnet, or a key mismatch.
 3. Ping something in the target subnet. Fails → server-side forwarding or the
    server's peer `AllowedIPs` is wrong (see the trap above).
@@ -89,13 +91,13 @@ Ask in this order — each step assumes the previous passed:
 
 ## If the client will also use headscale/tailscale
 
-headscale's login server is bound to `172.20.10.1:8085` on the libvirt `virbr-edy`
+headscale's login server is bound to `198.18.0.1:8085` on the libvirt `virbr-edy`
 bridge. Verified reachable from other routed networks on this host (a container on
 `static-edt` gets HTTP 200 from `/health`), because the `FORWARD` policy is `ACCEPT`
 and nothing blocks that path.
 
 So a WireGuard client **can** complete a headscale join over the tunnel — but only if
-its `AllowedIPs` include `172.20.10.0/24`. Enable the `edy-lab` destination for any
+its `AllowedIPs` include `198.18.0.0/24`. Enable the `edy-lab` destination for any
 client that needs to enrol. Without it the tunnel comes up, headscale is simply
 unreachable, and `tailscale up` times out against the login server with no
 indication that routing is the reason.

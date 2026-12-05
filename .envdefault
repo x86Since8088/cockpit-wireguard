@@ -32,7 +32,7 @@ WG_STATE_DIR=/etc/wireguard
 # The tunnel's address pool. wg-admin allocates client addresses out of this and
 # refuses an address outside it. Must be a /24 today; the allocator derives the
 # host prefix from it.
-WG_TUNNEL_CIDR=172.16.0.0/24
+WG_TUNNEL_CIDR=10.8.0.0/24
 
 # The port the server listens on, and the port written into generated client
 # configurations. Changing it here does not move a running listener - it changes
@@ -75,3 +75,47 @@ WG_POLICY_INTERVAL=10
 # tmpfs: this is per-boot state and MUST NOT survive a reboot, or a restart
 # treats every already-connected peer as a fresh connect.
 WG_POLICY_WATCH_STATE=/run/wg-policy-watch.state
+
+# ------------------------------------------------ optional: your own networks
+#
+# Everything below is OPTIONAL and EMPTY by default. Nothing about your LAN is
+# assumed. A key left empty means "not configured here": the matching card or
+# catalogue entry is hidden, or the page says "not configured". Fill in only
+# what exists on this host, then reload the Cockpit page (no restart needed).
+
+# --- extra destination networks offered to clients as routes (wg-admin) -------
+# Each is one CIDR. Offered in the "Routes" picker, the presets and the IPAM scan
+# list. IPAM scanning needs a /24 (x.x.x.0/24).
+#   WG_NET_LAN       the physical LAN behind this host            e.g. 192.0.2.0/24
+#   WG_NET_STATIC    a static container network                   e.g. 198.51.100.0/24
+#   WG_NET_LAB       a lab network                                e.g. 203.0.113.0/24
+#   WG_NET_EDY_LAB   a VM / hypervisor network                    e.g. 198.18.0.0/24
+#   WG_NET_ELT       a network reached through another peer       e.g. 198.19.0.0/25
+WG_NET_LAN=
+WG_NET_STATIC=
+WG_NET_LAB=
+WG_NET_EDY_LAB=
+WG_NET_ELT=
+
+# --- the "Containerised wg-easy" card -----------------------------------------
+# Name of a rootful podman container running wg-easy. Empty = the card says
+# "not configured" and nothing is probed.
+WG_EASY_CONTAINER=
+# Full URL of its admin UI (http:// or https://). Empty = no link is shown.
+WG_EASY_UI=
+# The LAN address the container holds, shown when it cannot be read live.
+WG_EASY_LAN_IP=
+
+# --- the "Routing & NAT" card -------------------------------------------------
+# Comma-separated CIDRs and/or interface names (no spaces needed) whose
+# FORWARD / POSTROUTING rules the card lists, in addition to the tunnel itself.
+# Empty = the card says "not configured".  e.g. 192.0.2.0/24,br0
+WG_ROUTED_SUBNETS=
+
+# --- the "Services" card ------------------------------------------------------
+# wg-quick@<WG_INTERFACE> and NetworkManager are always listed. Add your own
+# units here, comma-separated.            e.g. wg-easy.service,my-nat.service
+WG_EXTRA_UNITS=
+# NetworkManager connection that owns the tunnel, if it is NM-managed (empty if
+# you use wg-quick or systemd-networkd).
+WG_NM_CONNECTION=

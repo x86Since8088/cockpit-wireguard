@@ -1,8 +1,11 @@
 # cockpit-wireguard
 
-A read-only Cockpit page showing the live state of both WireGuard instances on
-this host: the NetworkManager-managed host tunnel `wg0`, and the containerised
-`wg-easy` server.
+A Cockpit page for WireGuard on this host. It shows the live state of the host
+tunnel (`wg0`) and, optionally, a containerised `wg-easy` server, and it can
+manage them: add and remove host peers, create, edit and delete named client
+configurations (with a 30-day undelete), reserve addresses (IPAM) and toggle
+forwarding/NAT. Every change needs Cockpit administrative access and is shown
+before it runs; the monitoring itself only reads.
 
 Plain HTML, vanilla JS and CSS. **No build step, no npm, no node, no framework,
 no vendored assets, no CDN.** The only script it loads besides its own is
@@ -17,14 +20,15 @@ peers with a recent handshake, stale peers, peers that have never connected,
 plus aggregate rx/tx.
 
 **Host tunnels** — every interface `wg show` reports, with public key, listen
-port, addresses, MTU, link state, and the NetworkManager connection that owns
-it (`con-wg0`, generated from `/etc/netplan/90-NM-36e49541-*.yaml`).
+port, addresses, MTU, link state, and (when `WG_NM_CONNECTION` is set) the
+NetworkManager connection that owns it.
 
-**Containerised wg-easy** — container state from `podman ps`, image, the LAN
-address it holds via macvlan (`192.168.2.250`), and its tunnel `wg0`
-(`10.8.0.1/24`) read with `podman exec wg-easy wg show`. Peers are created and
-revoked in wg-easy's own admin UI, which is linked from the card header
-(`http://192.168.2.250:51821`); this page only reads.
+**Containerised wg-easy** *(optional)* — container state from `podman ps`, its
+image, its LAN address, and its tunnel read with `podman exec <container> wg
+show`. Peers of that container are managed in wg-easy's own admin UI, linked from
+the card header; this card only reads. Set `WG_EASY_CONTAINER` (and optionally
+`WG_EASY_UI`, `WG_EASY_LAN_IP`) in `.env`; until then the card says "not
+configured".
 
 **Per peer** — public key (truncated, full value on hover, click to expand),
 endpoint, allowed-ips, last handshake as a relative time, rx/tx in IEC units,
@@ -41,16 +45,15 @@ than a badge you have to hunt for:
 
 Peers sort worst-first, so anything wrong is at the top of the table.
 
-**Routing & NAT** — `net.ipv4.ip_forward`, the state of `wg-lan-nat.service`,
-and the `FORWARD` / `POSTROUTING` rules it installs, filtered to those naming a
-WireGuard interface or one of the routed subnets (`172.16.0.0/24`,
-`172.16.2.0/25`, `10.8.0.0/24`, `wg-shim`, `br-static-edt` for
-`172.15.4.0/24`). The rule count is shown as "N of M total" so it is obvious
-that filtering happened.
+**Routing & NAT** *(optional)* — `net.ipv4.ip_forward`, and the `FORWARD` /
+`POSTROUTING` rules naming the tunnel interface or one of the subnets/interfaces
+listed in `WG_ROUTED_SUBNETS`. The rule count is shown as "N of M total" so it is
+obvious that filtering happened. Until `WG_ROUTED_SUBNETS` is set the card says
+"not configured".
 
-**Services** — `systemctl` state for `wg-quick@wg0`, `NetworkManager`,
-`wg-easy`, `wg-lan-network` and `wg-lan-nat`, plus the WireGuard-carrying
-NetworkManager connections.
+**Services** — `systemctl` state for `wg-quick@<WG_INTERFACE>` and
+`NetworkManager`, plus any units named in `WG_EXTRA_UNITS`, and the
+WireGuard-carrying NetworkManager connections.
 
 The page refreshes every 5 seconds. Handshake ages tick every second in place,
 without rebuilding the table, so an expanded key stays expanded. Polling pauses
@@ -74,12 +77,13 @@ but NOT enabled; enable with `systemctl enable --now wg-trash-purge.timer`.
 
 ## Safety properties
 
-**It never changes anything.** There is no button, no form and no code path in
-this package that writes state. Every command it runs is a read: `wg show`,
-`ip addr`, `podman ps`, `podman exec … wg show`, `systemctl show`, `nmcli
-connection show`, `iptables -S`, `cat /proc/sys/net/ipv4/ip_forward`, `id -u`.
-Nothing runs on load except those reads. The host's WireGuard is production;
-this page is a window, not a control panel.
+**Monitoring never changes anything.** On load and on every refresh the page only
+runs reads: `wg show`, `ip addr`, `podman ps`, `podman exec … wg show`,
+`systemctl show`, `nmcli connection show`, `iptables -S`, `cat
+/proc/sys/net/ipv4/ip_forward`, `id -u`, and a read of the plugin's own `.env`.
+State changes happen only when you press a button, with administrative access,
+through `wg-admin` (clients, IPAM, routing, trash) or an explicit `wg set` shown
+in a confirmation dialog (host peers, listen port).
 
 **It never displays a private or pre-shared key.** `wg show <if> dump` puts the
 interface private key in the first field of the interface line — the second
@@ -123,6 +127,28 @@ The one idea: **the script is the same; only where it is run from differs.**
 
 ### Deploy (the normal case)
 
+**Prerequisites** (Ubuntu / Debian; `deploy.sh` checks for them and stops with a
+clear message if any is missing):
+
+| package | why |
+|---|---|
+| `wireguard-tools` | the `wg` command; the page hides itself without `/usr/bin/wg` |
+| `jq` | `wg-admin` and `wg-policy` build and parse JSON with it |
+| `iptables` | forwarding / NAT status and the routing reconciler |
+| `git` | only to clone this repository |
+
+Cockpit itself (version 266 or newer) must already be installed.
+
+```sh
+sudo apt-get update
+sudo apt-get install -y cockpit wireguard-tools jq iptables git
+git clone https://github.com/x86Since8088/cockpit-wireguard
+cd cockpit-wireguard
+sudo ./deploy.sh
+```
+
+Other forms:
+
 ```sh
 sudo ./deploy.sh                      # -> /opt/cockpit-wireguard
 sudo ./deploy.sh --install-to /srv/x  # somewhere else
@@ -135,7 +161,7 @@ sudo ./deploy.sh --remove             # remove the deployed tree too
 That produces:
 
 ```
-/opt/cockpit-wireguard/payload -> payload-1.1.0/      bin/wg-admin, index.html, ...
+/opt/cockpit-wireguard/payload -> payload-<VERSION>/  bin/wg-admin, index.html, ...
 /opt/cockpit-wireguard/.env                           your settings   0644 root:root
 /etc/cockpit-wireguard/install.conf                   what install.sh did
 /usr/share/cockpit/wireguard/*        -> payload/*    per-file symlinks
@@ -296,8 +322,11 @@ Against `cockpit-secrets/source/docs/DEPLOY-CONTRACT.md`, checked 2026-09-07:
 
 ## Limitations
 
-**Read-only, by design.** Peers cannot be added, removed or edited here. Use
-wg-easy's admin UI for container peers, and netplan/NetworkManager for `wg0`.
+**Peers of a wg-easy container are managed in wg-easy.** This plugin can add,
+remove and edit peers and clients on the *host* tunnel (`wg set` and `wg-admin`),
+but it only monitors the wg-easy container; use wg-easy's own admin UI to change
+its peers. Host-peer changes made with `wg set` are runtime-only: make the same
+change in wg-quick, NetworkManager or netplan for it to survive a reboot.
 
 **Most of the useful data requires root.** The kernel restricts `wg show` to
 root, `wg-easy` is a *rootful* container so an unprivileged `podman` cannot see
@@ -318,9 +347,11 @@ container miss as a privilege problem when it is not running as root. If you
 ever run a *rootless* container also named `wg-easy`, that inference would be
 wrong.
 
-**Host-specific values are hardcoded** as constants at the top of
-`wireguard.js` — `EASY_CONTAINER`, `EASY_UI`, `NM_CONNECTION`, `UNITS`, and the
-subnet regex in `isWgRule()`. They match this host. Edit them for another.
+**Site-specific values live in `.env`**, not in the code: `WG_EASY_*`,
+`WG_ROUTED_SUBNETS`, `WG_EXTRA_UNITS`, `WG_NM_CONNECTION` and the optional
+`WG_NET_*` destination networks. All are empty by default; the page reads them
+from the deployed `.env` on every refresh, so editing the file and reloading the
+page is enough.
 
 **Polling cost.** Each 5-second tick spawns 6 short-lived processes, plus 4
 more every 25 seconds. Small, but not free. Polling stops when the tab is
@@ -333,9 +364,8 @@ not a changed manifest.
 intentional, but it means an uninstalled `wireguard-tools` makes the plugin
 vanish rather than show an error.
 
-**IPv6.** Whatever `wg show` and `ip -j addr` report is displayed, but this
-host's setup is IPv4-only (`DISABLE_IPV6=true` for wg-easy, `ipv6.method=
-disabled` for `con-wg0`), so the IPv6 paths are untested here.
+**IPv6.** Whatever `wg show` and `ip -j addr` report is displayed, but the
+plugin was developed on an IPv4-only setup, so the IPv6 paths are untested.
 
 ---
 

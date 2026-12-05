@@ -168,6 +168,25 @@ fi
 
 # =============================================================== pre-flight ===
 
+# Prerequisites the helpers call at run time. Checked HERE, before anything is
+# copied, so a missing one is a clear message now rather than a broken page later.
+missing=()
+command -v jq       >/dev/null 2>&1 || missing+=("jq")
+command -v wg       >/dev/null 2>&1 || missing+=("wireguard-tools")
+command -v iptables >/dev/null 2>&1 || missing+=("iptables")
+if ((${#missing[@]})); then
+    {
+        echo "deploy.sh: missing prerequisite package(s): ${missing[*]}"
+        echo "  jq               - wg-admin and wg-policy build and parse JSON with it"
+        echo "  wireguard-tools  - the wg command (the page hides itself without /usr/bin/wg)"
+        echo "  iptables         - forwarding/NAT status and wg-policy"
+        echo "  Install them first, then re-run:"
+        echo "    Debian/Ubuntu:  sudo apt-get install -y ${missing[*]}"
+        echo "    Fedora/RHEL:    sudo dnf install -y ${missing[*]}"
+    } >&2
+    exit 1
+fi
+
 echo "Deploying $PROJECT $VERSION"
 say "from: $SRC"
 say "to:   $ROOT"

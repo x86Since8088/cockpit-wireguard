@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# wg-admin - root helper for the Cockpit WireGuard plugin on host EDT1.
+# wg-admin - root helper for the Cockpit WireGuard plugin.
 #
 # Implements the verb interface defined in docs/CONTRACT.md. Every verb prints
 # exactly one JSON object on stdout and nothing else. Diagnostics go to stderr.
@@ -25,6 +25,12 @@
 set -euo pipefail
 shopt -s nullglob
 umask 077
+
+# jq colours its output when stdout is a terminal. Cockpit runs every helper
+# under a pty (see wireguard.js, COCKPIT 360 BRIDGE FD LEAK), so an unwrapped jq
+# emits ANSI escapes and the page reports "reply not JSON". Every jq call in this
+# file therefore goes through -M (monochrome).
+jq() { command jq -M "$@"; }
 
 # ------------------------------------------------- deployed configuration --
 #
@@ -246,35 +252,67 @@ valid_port() {
 
 # ----------------------------------------------------------- the catalogue --
 
-net_ids() { printf '%s\n' tunnel lan static-edt lab edy-lab elt-static full; }
+# Extra destination networks are the operator's own and are configured in .env
+# (WG_NET_LAN, WG_NET_STATIC, WG_NET_LAB, WG_NET_EDY_LAB, WG_NET_ELT). A key left
+# empty means "this network does not exist here": it is absent from the
+# catalogue, the presets and the IPAM scan list. Nothing is assumed.
+net_conf() {
+    case "$1" in
+        lan)        printf '%s' "${CFG[WG_NET_LAN]:-}" ;;
+        static-edt) printf '%s' "${CFG[WG_NET_STATIC]:-}" ;;
+        lab)        printf '%s' "${CFG[WG_NET_LAB]:-}" ;;
+        edy-lab)    printf '%s' "${CFG[WG_NET_EDY_LAB]:-}" ;;
+        elt-static) printf '%s' "${CFG[WG_NET_ELT]:-}" ;;
+        *)          return 1 ;;
+    esac
+}
+
+net_ids() {
+    local id
+    printf '%s\n' tunnel
+    for id in lan static-edt lab edy-lab elt-static; do
+        [[ -n "$(net_conf "$id")" ]] && printf '%s\n' "$id"
+    done
+    printf '%s\n' full
+    return 0
+}
 
 net_cidr() {
+    local v
     case "$1" in
-        tunnel)     echo "172.16.0.0/24" ;;
-        lan)        echo "192.168.2.0/24" ;;
-        static-edt) echo "172.15.4.0/24" ;;
-        lab)        echo "172.16.4.0/24" ;;
-        edy-lab)    echo "172.20.10.0/24" ;;
-        elt-static) echo "172.16.2.0/25" ;;
+        tunnel)     echo "$TUNNEL_CIDR" ;;
         full)       echo "0.0.0.0/0" ;;
-        *)          return 1 ;;
+        *)          v="$(net_conf "$1")" || return 1
+                    [[ -n "$v" ]] || return 1
+                    echo "$v" ;;
     esac
 }
 
 net_desc() {
     case "$1" in
         tunnel)     echo "the WireGuard tunnel itself; always included except in full" ;;
-        lan)        echo "the physical LAN behind bridge0" ;;
-        static-edt) echo "podman static network (br-static-edt)" ;;
-        lab)        echo "lab network, static addressing, services via edy-proxy-go" ;;
-        edy-lab)    echo "libvirt edy-lab VM network; hosts the headscale control plane at 172.20.10.1:8085" ;;
-        elt-static) echo "reached through the ELT peer, not this host" ;;
+        lan)        echo "the physical LAN" ;;
+        static-edt) echo "static container network" ;;
+        lab)        echo "lab network" ;;
+        edy-lab)    echo "VM / hypervisor network" ;;
+        elt-static) echo "reached through another peer, not this host" ;;
         full)       echo "default route through the tunnel" ;;
         *)          return 1 ;;
     esac
 }
 
-preset_ids() { printf '%s\n' tunnel-only lab lan full; }
+# A preset is offered only when every network it names is configured.
+preset_ids() {
+    local p id ok
+    for p in tunnel-only lab lan full; do
+        ok=1
+        while read -r id; do
+            [[ -n "$id" ]] && { net_cidr "$id" >/dev/null 2>&1 || ok=0; }
+        done < <(preset_routes "$p" | tr ',' '\n')
+        ((ok)) && printf '%s\n' "$p"
+    done
+    return 0
+}
 
 preset_routes() {
     case "$1" in
@@ -354,8 +392,8 @@ detect_dns() {
 }
 
 # The port REMOTE clients must dial. This is NOT the same as the port wg0
-# listens on: the router in front of EDT1 forwards public UDP 1911 to
-# 192.168.2.14:51820, so a config that names 51820 points at a port nothing
+# listens on: the router in front of this host forwards the public UDP port to
+# the host's local listen port, so a config that names 51820 points at a port nothing
 # forwards and the client never completes a handshake. PUBLIC_PORT in
 # wg-admin.conf carries the outside-facing port; server_port() is only a
 # fallback for a host with no NAT in front of it.
@@ -694,7 +732,7 @@ ipam_save() {
 ipam_net_ok() {
     local n
     for n in "${IPAM_NETS[@]}"; do
-        if [[ "$n" == "$1" ]]; then return 0; fi
+        if [[ "$n" == "$1" ]]; then net_cidr "$1" >/dev/null 2>&1; return; fi
     done
     return 1
 }
@@ -2169,7 +2207,7 @@ verb_schema() {
            check: "routing-status:ip_forward"},
           {id: "edy-lab-info",
            when: {field: "routes", contains_any: ["edy-lab"]}, level: "info",
-           text: "The headscale control plane (172.20.10.1:8085) is host-local: traffic to it arrives on the INPUT chain of this host, not FORWARD, so no masquerade is needed to reach it. Only traffic to the VMs behind virbr-edy needs forwarding and NAT.",
+           text: "A service bound to the address this host holds on that network is host-local: traffic to it arrives on the INPUT chain of this host, not FORWARD, so no masquerade is needed to reach it. Only traffic to machines behind this host needs forwarding and NAT.",
            check: null} ]')"
 
     jq -nc --argjson client "$f_client" --argjson routing "$f_routing" \
@@ -2315,7 +2353,7 @@ verb_ipam_scan() {
             *)     die "ipam-scan: unexpected argument: $1" ;;
         esac
     done
-    # lan (192.168.2.0/24) is scannable ONLY by explicit request - the default
+    # lan is scannable ONLY by explicit request - the default
     # is tunnel, so it can never be swept by accident.
     ipam_net_ok "$net" || die "ipam-scan: --net must be one of: ${IPAM_NETS[*]}"
 
@@ -2446,7 +2484,7 @@ Endpoint port comes from PUBLIC_PORT in /etc/wireguard/wg-admin.conf - the port
 the ROUTER forwards - not from wg0's local listen port.
 
 IPAM state lives in /etc/wireguard/ipam.json (0600 root:root). --net defaults
-to tunnel; lan (192.168.2.0/24) is scanned ONLY when named explicitly. For
+to tunnel; lan is scanned ONLY when named explicitly. For
 tests only, WG_ADMIN_TEST_MODE=1 plus WG_ADMIN_IPAM_FILE=<path> points the
 ipam verbs at a throwaway state file; without the test flag an override is
 honoured only inside /etc/wireguard.

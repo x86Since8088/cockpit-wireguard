@@ -83,8 +83,19 @@
     var WGKEY_RE = /^[A-Za-z0-9+/]{43}=$/;
 
     /* The --net domain is fixed by the contract's verb signature:
-       `ipam-scan [--net tunnel|lab|static-edt]`. */
-    var IPAM_SCAN_NETS = ["tunnel", "lab", "static-edt"];
+       `ipam-scan [--net <id>]`. Only networks the catalogue actually offers
+       (tunnel always; the rest come from WG_NET_* in .env) are listed. */
+    var IPAM_SCAN_CANDIDATES = ["tunnel", "lab", "static-edt"];
+    var IPAM_SCAN_NETS = ["tunnel"];
+    function refreshScanNets(cat) {
+        var l = IPAM_SCAN_CANDIDATES.filter(function (n) {
+            return n === "tunnel" || !!(cat && cat.byId && cat.byId[n]);
+        });
+        IPAM_SCAN_NETS = l.length ? l : ["tunnel"];
+        if (typeof ui !== "undefined" && ui && ui.ipamScan &&
+            IPAM_SCAN_NETS.indexOf(ui.ipamScan.net) < 0)
+            ui.ipamScan.net = IPAM_SCAN_NETS[0];
+    }
 
     /* The --os domain, likewise fixed by the client-package signature. */
     var PACKAGE_OSES = [
@@ -641,8 +652,21 @@
                 };
             }).filter(function (r) { return !!r.ip; });
         }
+        /* ipam-status reports pool as an OBJECT {net, cidr, first, last, size};
+           an older helper sent a bare string. Render either as text - String()
+           on the object is the "[object Object]" this replaces. */
+        var pool = "", poolNet = "";
+        if (raw.pool && typeof raw.pool === "object") {
+            pool = firstOf(raw.pool, ["cidr"]);
+            poolNet = firstOf(raw.pool, ["net"]);
+            var first = firstOf(raw.pool, ["first"]), last = firstOf(raw.pool, ["last"]);
+            if (pool && first && last) pool += " (" + first + " – " + last + ")";
+        } else {
+            pool = firstOf(raw, ["pool"]);
+        }
         return {
-            pool: firstOf(raw, ["pool"]),
+            pool: pool,
+            poolNet: poolNet,
             reserved: rows(raw.reserved),
             observed: rows(raw.observed),
             free: ((raw.free instanceof Array) ? raw.free : []).map(function (ip) {
@@ -1043,7 +1067,7 @@
             state.schemaFault  = s.ok  ? null : s.fault;
             state.ipamFault    = ip.ok ? null : ip.fault;
 
-            if (c.ok)  state.cat     = normaliseCatalogue(c.data);
+            if (c.ok)  { state.cat   = normaliseCatalogue(c.data); refreshScanNets(state.cat); }
             if (l.ok)  state.clients = normaliseClients(l.data);
             if (r.ok)  state.routing = normaliseRouting(r.data);
             if (s.ok)  state.schema  = normaliseSchema(s.data);
@@ -1610,7 +1634,7 @@
         var txt = el("input", { cls: "wg-input wg-filter", attrs: { type: "search",
             placeholder: "Filter: name or IP", "aria-label": "Filter clients by name or tunnel IP",
             "data-wg-focus": "client-filter",
-            title: "Case-insensitive substring of the client name or tunnel IP, e.g. laptop or 172.16.0." } });
+            title: "Case-insensitive substring of the client name or tunnel IP, e.g. laptop or 10.8.0." } });
         txt.value = flt.text;
         txt.addEventListener("input", function () {
             flt.text = txt.value; saveClientFlt(); repaintKeepFocus();
@@ -3130,7 +3154,7 @@
     }
 
     function reserveForm() {
-        var ipIn = textInput("", "172.16.0.20", 16);
+        var ipIn = textInput("", state.ipam.free[0] || "192.0.2.20", 16);
         var nameIn = textInput("", "printer", 16);
         var idIn = textInput("", "MAC or WireGuard public key", 30);
         var errBox = el("div", { cls: "wgc-form-error" });
